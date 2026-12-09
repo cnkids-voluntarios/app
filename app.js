@@ -10,7 +10,7 @@ import {
   query, where, orderBy, limit, writeBatch, runTransaction, serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
-import { COORDENACOES, TRILHA, PERFIS } from "./config.js";
+import { CULTOS, TRILHA, PERFIS } from "./config.js";
 
 const fb = initializeApp(firebaseConfig);
 const auth = getAuth(fb);
@@ -106,7 +106,9 @@ document.addEventListener("submit", async (ev) => {
   if (btn) btn.disabled = true;
   const box = f.querySelector(".erro");
   if (box) box.textContent = "";
-  try { await fn(Object.fromEntries(new FormData(f)), f); }
+  const vals = {};
+  for (const [k, val] of new FormData(f)) vals[k] = k in vals ? [].concat(vals[k], val) : val;
+  try { await fn(vals, f); }
   catch (e) { if (box) box.textContent = erroMsg(e); else toast(erroMsg(e)); }
   finally { if (btn && document.contains(btn)) btn.disabled = false; }
 });
@@ -199,12 +201,84 @@ function camposDados(v = {}) {
     <div class="field"><label for="fn">Nome completo</label><input id="fn" name="nome" required value="${esc(v.nome)}" autocomplete="name"></div>
     <div class="grid2">
       <div class="field"><label for="fd">Nascimento</label><input id="fd" name="nascimento" type="date" required value="${esc(v.nascimento)}"></div>
-      <div class="field"><label for="fw">WhatsApp</label><input id="fw" name="whatsapp" type="tel" required value="${esc(v.whatsapp)}" placeholder="(00) 00000-0000" autocomplete="tel"></div>
+      <div class="field"><label for="fw">WhatsApp com DDD</label><input id="fw" name="whatsapp" type="tel" inputmode="numeric" data-mask="tel" required pattern="\\(\\d{2}\\) \\d{4,5}-\\d{4}" title="Use o formato (11) 98888-7777" value="${esc(mascaraTel(v.whatsapp))}" placeholder="(11) 98888-7777" autocomplete="tel"></div>
     </div>
-    <div class="field"><label for="fc">Coordenação de interesse</label><select id="fc" name="coordenacao">${
-      [...new Set([...COORDENACOES, v.coordenacao].filter(Boolean))].map((c) => `<option ${c === v.coordenacao ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>`;
+    <div class="field"><label for="fi">Instagram</label><input id="fi" name="instagram" value="${esc(v.instagram)}" placeholder="@seuperfil" autocapitalize="none" autocomplete="off"></div>
+    <div class="card azul" style="gap:8px">
+      <div class="field"><label for="fdi">Discipulador(a)</label><input id="fdi" name="discipulador" value="${esc(v.discipulador)}" placeholder="Nome do seu discipulador(a)" ${v.semDiscipulador ? "disabled" : ""}></div>
+      <div class="field"><label for="fdt">Telefone do discipulador(a) com DDD</label><input id="fdt" name="discipuladorTelefone" type="tel" inputmode="numeric" data-mask="tel" pattern="\\(\\d{2}\\) \\d{4,5}-\\d{4}" title="Use o formato (11) 98888-7777" value="${esc(mascaraTel(v.discipuladorTelefone))}" placeholder="(11) 98888-7777" ${v.semDiscipulador ? "disabled" : ""}></div>
+      <label class="row" style="font-weight:600;min-height:44px;gap:12px"><input type="checkbox" name="semDiscipulador" value="1" data-sem-disc ${v.semDiscipulador ? "checked" : ""} style="width:22px;height:22px;flex-shrink:0"> Ainda não tenho discipulador(a)</label>
+    </div>
+    <fieldset class="field" style="border:none;padding:0;margin:0"><legend style="font-size:14px;font-weight:700;margin-bottom:6px">Cursou ou está cursando a Escola das Nações?</legend>
+      <div class="row" style="gap:24px">
+        <label class="row" style="font-weight:600;min-height:44px;gap:10px"><input type="radio" name="escolaNacoes" value="sim" required ${v.escolaNacoes === "sim" ? "checked" : ""} style="width:22px;height:22px"> Sim</label>
+        <label class="row" style="font-weight:600;min-height:44px;gap:10px"><input type="radio" name="escolaNacoes" value="nao" ${v.escolaNacoes === "nao" ? "checked" : ""} style="width:22px;height:22px"> Não</label>
+      </div>
+    </fieldset>
+    <fieldset class="field" style="border:none;padding:0;margin:0"><legend style="font-size:14px;font-weight:700;margin-bottom:6px">Dias e cultos em que posso servir</legend>
+      <div class="stack" style="gap:2px">${[...new Set([...CULTOS, ...listaCultos(v.coordenacao)])].map((c, i) =>
+        `<label class="row" style="font-weight:600;min-height:44px;gap:12px"><input type="checkbox" name="coordenacao" value="${esc(c)}" ${listaCultos(v.coordenacao).includes(c) ? "checked" : ""} style="width:22px;height:22px;flex-shrink:0"> ${esc(c)}</label>`).join("")}</div>
+    </fieldset>`;
 }
-const dadosDe = (v) => ({ nome: String(v.nome || "").trim(), nascimento: v.nascimento || "", whatsapp: String(v.whatsapp || "").trim(), coordenacao: v.coordenacao || "" });
+const dadosDe = (v) => {
+  const semDisc = !!v.semDiscipulador;
+  if (!semDisc && !String(v.discipulador || "").trim()) throw Object.assign(new Error(), { userMsg: "Informe seu discipulador(a) ou marque \"Ainda não tenho discipulador(a)\"." });
+  return {
+    nome: String(v.nome || "").trim(), nascimento: v.nascimento || "", whatsapp: mascaraTel(v.whatsapp), coordenacao: listaCultos(v.coordenacao),
+    instagram: normInsta(v.instagram),
+    semDiscipulador: semDisc,
+    discipulador: semDisc ? "" : String(v.discipulador || "").trim(),
+    discipuladorTelefone: semDisc ? "" : mascaraTel(v.discipuladorTelefone),
+    escolaNacoes: v.escolaNacoes === "sim" ? "sim" : v.escolaNacoes === "nao" ? "nao" : "",
+  };
+};
+// Telefone no formato (11) 98888-7777 ou (11) 3888-7777. Tira o 55 do Brasil se vier junto.
+function mascaraTel(x) {
+  let d = soDigitos(x);
+  if (d.length > 11 && d.startsWith("55")) d = d.slice(2);
+  d = d.slice(0, 11);
+  if (d.length <= 2) return d ? `(${d}` : "";
+  if (d.length <= 6) return `(${d.slice(0, 2)}) ${d.slice(2)}`;
+  if (d.length <= 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
+  return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
+}
+function normInsta(x) { const t = String(x || "").trim().replace(/^https?:\/\/(www\.)?instagram\.com\//i, "").replace(/\/.*$/, "").replace(/^@+/, ""); return t ? "@" + t : ""; }
+function fmtCadastro(p) {
+  const ts = p.criadoEm?.toDate ? p.criadoEm.toDate() : null;
+  if (p.cadastroForms) return p.cadastroForms + " (Forms)";
+  if (!ts) return "";
+  return `${pad(ts.getDate())}/${pad(ts.getMonth() + 1)}/${ts.getFullYear()} ${pad(ts.getHours())}:${pad(ts.getMinutes())}`;
+}
+document.addEventListener("input", (ev) => {
+  const el = ev.target;
+  if (el.dataset?.mask === "tel") { const end = el.selectionStart === el.value.length; el.value = mascaraTel(el.value); if (end) el.setSelectionRange(el.value.length, el.value.length); }
+});
+document.addEventListener("change", (ev) => {
+  if (!ev.target.matches?.("[data-sem-disc]")) return;
+  const f = ev.target.form;
+  ["discipulador", "discipuladorTelefone"].forEach((n) => { f.elements[n].disabled = ev.target.checked; if (ev.target.checked) f.elements[n].value = ""; });
+});
+function detalhesPessoa(p) {
+  const l = [];
+  if (fmtCadastro(p)) l.push("Cadastro: " + fmtCadastro(p));
+  if (p.whatsapp) l.push("WhatsApp: " + p.whatsapp);
+  if (p.instagram) l.push("Instagram: " + p.instagram);
+  if (p.semDiscipulador) l.push("Ainda não tem discipulador(a)");
+  else if (p.discipulador) l.push("Discipulador(a): " + p.discipulador + (p.discipuladorTelefone ? " · " + p.discipuladorTelefone : ""));
+  if (p.escolaNacoes) l.push("Escola das Nações: " + (p.escolaNacoes === "sim" ? "sim" : "não"));
+  if (listaCultos(p.coordenacao).length) l.push("Pode servir: " + textoCultos(p.coordenacao));
+  return l.map((x) => `<span class="small muted">${esc(x)}</span>`).join("");
+}
+// "coordenacao" guarda a lista de dias/cultos em que a pessoa pode servir (nome mantido por compatibilidade).
+function listaCultos(x) {
+  if (Array.isArray(x)) return x.filter(Boolean);
+  const t = String(x || "").trim();
+  if (!t) return [];
+  if (CULTOS.includes(t)) return [t];
+  // Google Forms junta várias respostas de caixa de seleção com ", "
+  return t.split(/\s*[,;]\s*(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ])/).map((p) => p.trim()).filter(Boolean);
+}
+const textoCultos = (x) => listaCultos(x).join(" · ");
 
 async function salvarAniversario(email, nome, nascimento) {
   const md = mmdd(nascimento);
@@ -469,7 +543,8 @@ async function telaCoord() {
 
     <div class="card"><h2>Aguardando aprovação</h2>
       ${pend.length ? pend.map((p) => `<div class="person"><div class="info"><b>${esc(p.nome)}</b>
-        <span class="small muted">${esc(p.entrevista?.label || "Sem entrevista marcada")} · ${esc(p.coordenacao || "")}</span>
+        <span class="small muted">Entrevista: ${esc(p.entrevista?.label || "não marcada")}</span>
+        ${detalhesPessoa(p)}
         <span class="small"><a href="https://wa.me/55${esc(soDigitos(p.whatsapp))}" target="_blank" rel="noopener">${esc(p.whatsapp)}</a></span></div>
         <div class="stack" style="gap:4px"><button class="btn small" data-act="aprovar" data-id="${esc(p.id)}">Aprovar</button>
         <button class="btn small perigo" data-act="recusar" data-id="${esc(p.id)}">Recusar</button></div></div>`).join("")
@@ -538,11 +613,12 @@ async function telaPessoas() {
     <a href="#coord" class="small">← Coordenação</a>
     <h1>Voluntários</h1>
     <p class="small muted">${todos.length} cadastrados · ${todos.filter((t) => t.status === "ativo").length} ativos</p>
-    <div class="field"><label for="busca">Buscar</label><input id="busca" placeholder="Nome ou e-mail" oninput="document.querySelectorAll('[data-pessoa]').forEach(el=>el.style.display=el.dataset.pessoa.includes(this.value.toLowerCase())?'':'none')"></div>
+    <div class="field"><label for="busca">Buscar</label><input id="busca" placeholder="Nome, e-mail ou culto (ex.: Sozo)" oninput="document.querySelectorAll('[data-pessoa]').forEach(el=>el.style.display=el.dataset.pessoa.includes(this.value.toLowerCase())?'':'none')"></div>
     <div class="card" style="gap:0">
-      ${todos.map((p) => `<div class="person" data-pessoa="${esc((p.nome + " " + p.id).toLowerCase())}" style="flex-wrap:wrap">
+      ${todos.map((p) => `<div class="person" data-pessoa="${esc((p.nome + " " + p.id + " " + textoCultos(p.coordenacao)).toLowerCase())}" style="flex-wrap:wrap">
         <div class="info" style="min-width:180px"><b>${esc(p.nome)}</b><span class="small muted">${esc(p.id)}</span>
-          <span class="small muted">${p.status === "ativo" ? (p.dadosConfirmados ? "Ativo" : "Ativo · ainda não acessou") : p.status === "pendente" ? "Pendente" : "Inativo"}${p.nascimento ? " · " + esc(fmtData(p.nascimento)) : ""}</span></div>
+          <span class="small muted">${p.status === "ativo" ? (p.dadosConfirmados ? "Ativo" : "Ativo · ainda não acessou") : p.status === "pendente" ? "Pendente" : "Inativo"}${p.nascimento ? " · " + esc(fmtData(p.nascimento)) : ""}</span>
+          <details><summary class="small" style="cursor:pointer;font-weight:700;padding:4px 0">Ver dados</summary><div class="stack" style="gap:2px">${detalhesPessoa(p)}</div></details></div>
         <select aria-label="Perfil de ${esc(p.nome)}" data-perfil="${esc(p.id)}" style="width:auto" ${p.id === S.me.id || !podeDar(p.perfil) ? "disabled" : ""}>
           ${Object.entries(PERFIS).filter(([k]) => podeDar(k) || k === p.perfil).map(([k, l]) => `<option value="${k}" ${k === p.perfil ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
         ${p.id !== S.me.id && podeDar(p.perfil) ? `<button class="btn small ${p.status === "inativo" ? "" : "perigo"}" data-act="status" data-id="${esc(p.id)}" data-s="${p.status === "inativo" ? "ativo" : "inativo"}">${p.status === "inativo" ? "Reativar" : "Desativar"}</button>` : ""}
@@ -562,10 +638,15 @@ acoes.status = async (d) => {
 // ---------- administração: importar planilha ----------
 const CAMPOS = [
   ["email", "E-mail (obrigatório)", /e-?mail/i],
-  ["nome", "Nome", /nome/i],
+  ["nome", "Nome", /^(?!.*discipul).*nome/i],
   ["nascimento", "Data de nascimento", /nasc|anivers/i],
-  ["whatsapp", "WhatsApp / telefone", /whats|telefone|celular|fone/i],
-  ["coordenacao", "Coordenação / área", /coorden|área|area|ministério|ministerio/i],
+  ["whatsapp", "WhatsApp / telefone", /^(?!.*discipul).*(whats|telefone|celular|fone)/i],
+  ["cadastroForms", "Data e hora do cadastro (carimbo do Forms)", /carimbo|timestamp|data\/hora/i],
+  ["instagram", "Instagram", /insta/i],
+  ["discipulador", "Discipulador(a)", /^(?!.*(tel|fone|whats)).*discipul/i],
+  ["discipuladorTelefone", "Telefone do discipulador(a)", /discipul.*(tel|fone|whats)|(tel|fone|whats).*discipul/i],
+  ["escolaNacoes", "Escola das Nações (sim/não)", /escola/i],
+  ["coordenacao", "Dias e cultos em que pode servir", /culto|dia|servir|disponib|coorden|área|area/i],
 ];
 function telaImportar() {
   const h = S.importHeader, rows = S.importRows;
@@ -579,7 +660,7 @@ function telaImportar() {
       <form data-form="importar" class="stack">
         ${CAMPOS.map(([k, l, re]) => `<div class="field"><label for="m_${k}">${l}</label><select id="m_${k}" name="${k}"><option value="-1">(não importar)</option>${
           h.map((c, i) => `<option value="${i}" ${guess(re) === i ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>`).join("")}
-        <label class="row" style="font-weight:600"><input type="checkbox" name="atualizar" style="width:auto"> Atualizar quem já está no app (sobrescreve nome, nascimento, WhatsApp e coordenação)</label>
+        <label class="row" style="font-weight:600"><input type="checkbox" name="atualizar" style="width:auto"> Atualizar quem já está no app (sobrescreve os dados vindos da planilha)</label>
         <div class="table-wrap"><table><tr>${h.map((c) => `<th>${esc(c)}</th>`).join("")}</tr>${rows.slice(0, 3).map((r) => `<tr>${h.map((_, i) => `<td>${esc(r[i])}</td>`).join("")}</tr>`).join("")}</table></div>
         <p class="erro"></p><button class="btn" type="submit">Importar voluntários</button>
       </form></div>` : ""}
@@ -625,7 +706,16 @@ forms.importar = async (v) => {
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { invalidos++; continue; }
     if (vistos.has(email)) { pulados++; continue; }
     vistos.add(email);
-    const dados = { nome: get("nome"), nascimento: normData(get("nascimento")), whatsapp: get("whatsapp"), coordenacao: get("coordenacao") };
+    const disc = get("discipulador");
+    const semDisc = /ainda n[ãa]o|n[ãa]o tenho|^n[ãa]o$/i.test(disc);
+    const esc_ = get("escolaNacoes").toLowerCase();
+    const dados = {
+      nome: get("nome"), nascimento: normData(get("nascimento")), whatsapp: mascaraTel(get("whatsapp")), coordenacao: listaCultos(get("coordenacao")),
+      instagram: normInsta(get("instagram")), semDiscipulador: semDisc, discipulador: semDisc ? "" : disc,
+      discipuladorTelefone: semDisc ? "" : mascaraTel(get("discipuladorTelefone")),
+      escolaNacoes: /^s/.test(esc_) ? "sim" : /^n/.test(esc_) ? "nao" : "",
+      cadastroForms: get("cadastroForms").replace(/:\d{2}$/, ""),
+    };
     if (existentes.has(email)) {
       if (!v.atualizar) { pulados++; continue; }
       ops.push(["upd", email, dados]); atualizados++;

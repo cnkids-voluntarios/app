@@ -1,14 +1,18 @@
 // Conteúdo fixo do app que a coordenação pode ajustar aqui.
 
-// Coordenações do ministério (aparecem no cadastro). Troque pelos nomes reais.
-export const COORDENACOES = [
+// Dias e cultos em que o voluntário pode servir (aparecem no cadastro, com múltipla escolha).
+// O texto precisa ser igual ao do Google Forms para a importação reconhecer.
+export const CULTOS = [
+  "Terça-feira - Culto Sozo",
+  "Quinta-feira - Culto Mais que Vencedores",
+  "Sábado - Hope e Relive",
+  "Domingo - Culto 08h - 4 a 9 anos",
+  "Domingo - Culto 10h - baby",
+  "Domingo - Culto 10h - 4 a 9 anos",
+  "Domingo - Culto 17h - 4 a 9 anos",
+  "Domingo - Culto 19h - baby",
+  "Domingo - Culto 19h - 4 a 9 anos",
   "Ainda não sei",
-  "Berçário",
-  "Maternal",
-  "Primários",
-  "Juniores",
-  "Louvor Kids",
-  "Recepção",
 ];
 
 // Etapas da trilha de onboarding. "id" não pode repetir; o texto pode mudar à vontade.
