@@ -32,13 +32,13 @@ service cloud.firestore {
 
       allow update: if signed() && statusOk() && (
         // a própria pessoa edita seus dados (nunca perfil nem status)
-        (email == myEmail() && changed().hasOnly(['nome', 'nascimento', 'whatsapp', 'coordenacao', 'trilha', 'entrevista', 'dadosConfirmados', 'uid']))
+        (email == myEmail() && changed().hasOnly(['nome', 'nascimento', 'whatsapp', 'coordenacao', 'instagram', 'discipulador', 'discipuladorTelefone', 'semDiscipulador', 'escolaNacoes', 'trilha', 'entrevista', 'dadosConfirmados', 'uid']))
         // coordenação aprova, recusa e cuida da entrevista
         || (coord() && email != myEmail() && rk(resource.data.perfil) < myRank()
           && changed().hasOnly(['status', 'dadosConfirmados', 'entrevista']))
         // administração muda dados e perfil (até o próprio nível)
         || (admin() && email != myEmail() && rk(resource.data.perfil) <= myRank() && rk(request.resource.data.perfil) <= myRank()
-          && changed().hasOnly(['nome', 'nascimento', 'whatsapp', 'coordenacao', 'perfil', 'status', 'dadosConfirmados', 'entrevista']))
+          && changed().hasOnly(['nome', 'nascimento', 'whatsapp', 'coordenacao', 'instagram', 'discipulador', 'discipuladorTelefone', 'semDiscipulador', 'escolaNacoes', 'cadastroForms', 'perfil', 'status', 'dadosConfirmados', 'entrevista']))
       );
       allow delete: if false;
     }
@@ -69,8 +69,10 @@ service cloud.firestore {
     }
 
     match /conteudo/{id} {
-      allow read: if ativo();
-      allow write: if coord();
+      // a trilha também é lida por quem ainda está aguardando aprovação
+      allow read: if ativo() || (id == 'trilha' && signed());
+      // a trilha só o super administrador edita; o devocional, a coordenação
+      allow write: if id == 'trilha' ? admin() : coord();
     }
   }
 }

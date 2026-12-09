@@ -9,8 +9,8 @@ import {
   getFirestore, connectFirestoreEmulator, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc, collection,
   query, where, orderBy, limit, writeBatch, runTransaction, serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
-import { firebaseConfig } from "./firebase-config.js?v=5";
-import { CULTOS, TRILHA, PERFIS } from "./config.js?v=5";
+import { firebaseConfig } from "./firebase-config.js?v=6";
+import { CULTOS, TRILHA as TRILHA_PADRAO, PERFIS } from "./config.js?v=6";
 
 const fb = initializeApp(firebaseConfig);
 const auth = getAuth(fb);
@@ -25,8 +25,14 @@ const RANK = { voluntario: 0, coordenador: 1, admin: 2, superadmin: 3 };
 const MESES = ["JAN", "FEV", "MAR", "ABR", "MAI", "JUN", "JUL", "AGO", "SET", "OUT", "NOV", "DEZ"];
 const DIAS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 
-const S = { user: null, me: null, loginModo: "entrar", eventosAba: "cnkids", importRows: null, importHeader: null };
+const S = { trilha: null, trilhaEdit: null, user: null, me: null, loginModo: "entrar", eventosAba: "cnkids", importRows: null, importHeader: null };
 const $app = document.getElementById("app");
+// Etapas da trilha: vêm do banco (editadas pelo super administrador); se ainda não houver, usa as do config.js.
+const TRILHA = () => S.trilha || TRILHA_PADRAO;
+async function carregarTrilha() {
+  try { const t = await getDoc(doc(db, "conteudo", "trilha")); S.trilha = t.exists() && Array.isArray(t.data().etapas) ? t.data().etapas : null; }
+  catch (e) { console.error(e); S.trilha = null; }
+}
 
 // ---------- utilidades ----------
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -171,6 +177,7 @@ async function iniciar(u) {
   try {
     const snap = await getDoc(doc(db, "voluntarios", emailId(u.email)));
     S.me = snap.exists() ? { id: snap.id, ...snap.data() } : null;
+    await carregarTrilha();
   } catch (e) { show(`<div class="center-screen"><p class="erro">${esc(erroMsg(e))}</p><button class="btn" data-act="sair">Sair</button></div>`); return; }
   rota();
 }
@@ -191,6 +198,7 @@ async function rota() {
     if (r === "coord" && isCoord()) return await telaCoord();
     if (r === "coord-pessoas" && isAdmin()) return await telaPessoas();
     if (r === "coord-importar" && isAdmin()) return telaImportar();
+    if (r === "coord-trilha" && isAdmin()) return telaEditarTrilha();
     return await telaInicio();
   } catch (e) { show(`<div class="page"><p class="erro">${esc(erroMsg(e))}</p></div>${nav(r)}`); }
 }
@@ -392,8 +400,8 @@ async function telaInicio() {
   const souEu = anivSnap.docs.some((d) => d.id === S.me.id);
   const aniv = anivSnap.docs.filter((d) => d.id !== S.me.id).map((d) => d.data().nome).filter(Boolean);
   const dev = devSnap.exists() ? devSnap.data() : null;
-  const feitas = (S.me.trilha || []).filter((id) => TRILHA.some((t) => t.id === id)).length;
-  const prox = TRILHA.find((t) => !(S.me.trilha || []).includes(t.id));
+  const feitas = (S.me.trilha || []).filter((id) => TRILHA().some((t) => t.id === id)).length;
+  const prox = TRILHA().find((t) => !(S.me.trilha || []).includes(t.id));
   const msg = `Feliz aniversário${aniv.length === 1 ? ", " + primeiroNome(aniv[0]) : ""}! Que Deus abençoe sua vida e seu serviço no CN Kids. Com carinho, equipe CN Kids.`;
   show(`<div class="page">
     <div class="row between">
@@ -408,8 +416,8 @@ async function telaInicio() {
     <div class="stack"><div class="row between"><h2>Próximos eventos</h2><a href="#eventos" class="small">Ver todos</a></div>
       ${evs.length ? evs.map(cardEventoMini).join("") : '<p class="muted small">Nenhum evento marcado.</p>'}</div>
     <a class="card verde" href="#trilha" style="color:var(--texto)">
-      <div class="row between"><h2>Sua trilha de onboarding</h2><b style="color:var(--verde-texto)">${feitas} de ${TRILHA.length}</b></div>
-      <div class="progress"><div style="width:${Math.round((feitas / TRILHA.length) * 100)}%"></div></div>
+      <div class="row between"><h2>Sua trilha de onboarding</h2><b style="color:var(--verde-texto)">${feitas} de ${TRILHA().length}</b></div>
+      <div class="progress"><div style="width:${Math.round((feitas / Math.max(1, TRILHA().length)) * 100)}%"></div></div>
       <p class="small">${prox ? "Próxima etapa: " + esc(prox.titulo) : "Trilha concluída!"}</p></a>
   </div>${nav("inicio")}`);
 }
@@ -475,14 +483,14 @@ forms.evento = async (v) => {
 // ---------- trilha ----------
 function telaTrilha() {
   const feitas = new Set(S.me.trilha || []);
-  const atual = TRILHA.find((t) => !feitas.has(t.id));
-  const n = TRILHA.filter((t) => feitas.has(t.id)).length;
+  const atual = TRILHA().find((t) => !feitas.has(t.id));
+  const n = TRILHA().filter((t) => feitas.has(t.id)).length;
   show(`<div class="page">
     ${S.me.status === "pendente" ? '<a href="#inicio" class="small">← Voltar</a>' : ""}
     <h1>Trilha de onboarding</h1>
-    <p class="muted">${TRILHA.length} passos para você chegar pronto ao seu primeiro dia de serviço.</p>
-    <div class="row"><div class="progress" style="background:var(--linha)"><div style="width:${Math.round((n / TRILHA.length) * 100)}%"></div></div><b style="color:var(--verde-texto)">${n} de ${TRILHA.length}</b></div>
-    ${TRILHA.map((t, i) => {
+    <p class="muted">${TRILHA().length} passos para você chegar pronto ao seu primeiro dia de serviço.</p>
+    <div class="row"><div class="progress" style="background:var(--linha)"><div style="width:${Math.round((n / Math.max(1, TRILHA().length)) * 100)}%"></div></div><b style="color:var(--verde-texto)">${n} de ${TRILHA().length}</b></div>
+    ${TRILHA().map((t, i) => {
       const feito = feitas.has(t.id); const eAtual = atual && atual.id === t.id;
       return `<div class="step ${feito ? "feito" : eAtual ? "atual" : ""}">
         <div class="dot">${feito ? icon.check : i + 1}</div>
@@ -579,6 +587,7 @@ async function telaCoord() {
 
     ${isAdmin() ? `<div class="card"><h2>Administração</h2>
       <a class="btn sec" href="#coord-pessoas">Voluntários e perfis de acesso</a>
+      <a class="btn sec" href="#coord-trilha">Editar trilha de onboarding</a>
       <a class="btn sec" href="#coord-importar">Importar planilha do Google Forms</a></div>` : ""}
   </div>${nav("coord")}`);
 }
@@ -633,6 +642,57 @@ async function telaPessoas() {
 acoes.status = async (d) => {
   if (d.s === "inativo" && !confirm("Desativar o acesso desta pessoa?")) return;
   await updateDoc(doc(db, "voluntarios", d.id), { status: d.s }); rota();
+};
+
+// ---------- administração: editar a trilha ----------
+function telaEditarTrilha() {
+  if (!S.trilhaEdit) S.trilhaEdit = TRILHA().map((t) => ({ ...t }));
+  const L = S.trilhaEdit;
+  show(`<div class="page">
+    <a href="#coord" class="small" data-act="sairEditor">← Coordenação</a>
+    <h1>Editar trilha</h1>
+    <p class="small muted">Altere, reordene ou remova etapas. Em "Link", cole o endereço de um PDF ou vídeo (Google Drive, YouTube…). No Drive, deixe o arquivo como "Qualquer pessoa com o link". As mudanças só valem depois de <b>Salvar trilha</b>.</p>
+    <form data-form="salvarTrilha" class="stack" id="trilhaForm">
+      ${L.map((t, i) => `<div class="card" data-etapa="${esc(t.id)}">
+        <div class="row between"><b style="color:var(--azul)">Etapa ${i + 1}</b>
+          <div class="row" style="gap:4px">
+            <button type="button" class="btn small sec" data-act="moverEtapa" data-i="${i}" data-d="-1" aria-label="Subir etapa ${i + 1}" ${i === 0 ? "disabled" : ""}>↑</button>
+            <button type="button" class="btn small sec" data-act="moverEtapa" data-i="${i}" data-d="1" aria-label="Descer etapa ${i + 1}" ${i === L.length - 1 ? "disabled" : ""}>↓</button>
+            <button type="button" class="btn small perigo" data-act="removerEtapa" data-i="${i}" aria-label="Remover etapa ${i + 1}">Remover</button>
+          </div></div>
+        <div class="field"><label for="tt${i}">Título</label><input id="tt${i}" data-k="titulo" required maxlength="80" value="${esc(t.titulo)}"></div>
+        <div class="field"><label for="tx${i}">Descrição</label><textarea id="tx${i}" data-k="texto" maxlength="500" style="min-height:80px">${esc(t.texto)}</textarea></div>
+        <div class="field"><label for="tl${i}">Link (opcional)</label><input id="tl${i}" data-k="link" type="url" placeholder="https://…" value="${esc(t.link)}"></div>
+      </div>`).join("")}
+      <button type="button" class="btn sec" data-act="novaEtapa">+ Adicionar etapa</button>
+      <p class="erro"></p>
+      <button class="btn" type="submit">Salvar trilha</button>
+      ${S.trilha ? '<button type="button" class="linkbtn" data-act="restaurarTrilha">Voltar para a trilha original</button>' : ""}
+    </form>
+  </div>${nav("coord")}`);
+}
+function lerEditorTrilha() {
+  S.trilhaEdit = [...document.querySelectorAll("[data-etapa]")].map((el) => {
+    const g = (k) => el.querySelector(`[data-k="${k}"]`).value.trim();
+    return { id: el.dataset.etapa, titulo: g("titulo"), texto: g("texto"), link: g("link") };
+  });
+}
+acoes.moverEtapa = (d) => { lerEditorTrilha(); const i = +d.i, j = i + +d.d; const L = S.trilhaEdit; [L[i], L[j]] = [L[j], L[i]]; telaEditarTrilha(); };
+acoes.removerEtapa = (d) => { lerEditorTrilha(); if (!confirm(`Remover a etapa "${S.trilhaEdit[+d.i].titulo || +d.i + 1}"?`)) return; S.trilhaEdit.splice(+d.i, 1); telaEditarTrilha(); };
+acoes.novaEtapa = () => { lerEditorTrilha(); S.trilhaEdit.push({ id: "e" + Date.now().toString(36), titulo: "", texto: "", link: "" }); telaEditarTrilha(); document.querySelector("[data-etapa]:last-of-type input")?.focus(); };
+acoes.sairEditor = () => { S.trilhaEdit = null; location.hash = "#coord"; };
+acoes.restaurarTrilha = async () => {
+  if (!confirm("Voltar para a trilha original? As etapas editadas serão substituídas.")) return;
+  await deleteDoc(doc(db, "conteudo", "trilha")); S.trilha = null; S.trilhaEdit = null; toast("Trilha original restaurada."); telaEditarTrilha();
+};
+forms.salvarTrilha = async () => {
+  lerEditorTrilha();
+  const etapas = S.trilhaEdit;
+  if (!etapas.length) throw Object.assign(new Error(), { userMsg: "A trilha precisa ter pelo menos uma etapa." });
+  const ruim = etapas.find((t) => t.link && !/^https:\/\//i.test(t.link));
+  if (ruim) throw Object.assign(new Error(), { userMsg: `O link da etapa "${ruim.titulo}" precisa começar com https://` });
+  await setDoc(doc(db, "conteudo", "trilha"), { etapas, atualizadoEm: serverTimestamp(), por: S.me.id });
+  S.trilha = etapas; S.trilhaEdit = null; toast("Trilha salva!"); telaEditarTrilha();
 };
 
 // ---------- administração: importar planilha ----------
