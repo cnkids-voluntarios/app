@@ -27,6 +27,8 @@ const DIAS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 
 const S = { trilha: null, trilhaEdit: null, user: null, me: null, loginModo: "entrar", eventosAba: "cnkids", importRows: null, importHeader: null };
 const $app = document.getElementById("app");
+const acoes = {};
+const forms = {};
 // Etapas da trilha: vêm do banco (editadas pelo super administrador); se ainda não houver, usa as do config.js.
 const TRILHA = () => S.trilha || TRILHA_PADRAO;
 async function carregarTrilha() {
@@ -90,9 +92,147 @@ function nav(atual) {
 function show(html) { $app.innerHTML = html; window.scrollTo(0, 0); }
 function carregando() { show(`<div class="center-screen"><img src="logo.png" alt="CN Kids" class="logo-big"><p class="muted">Carregando…</p></div>`); }
 
+// ---------- aniversário: mensagem, versículo e banner ----------
+const ANIV_PADRAO = {
+  mensagem: "Hoje o CN Kids celebra a sua vida! Obrigado por servir com tanto amor às nossas crianças. Que Deus abençoe o seu novo ano.",
+  versiculos: [
+    { texto: "O Senhor te abençoe e te guarde; o Senhor faça resplandecer o rosto sobre ti e tenha misericórdia de ti; o Senhor sobre ti levante o rosto e te dê a paz.", ref: "Números 6:24-26" },
+    { texto: "Este é o dia que o Senhor fez; regozijemo-nos e alegremo-nos nele.", ref: "Salmos 118:24" },
+    { texto: "Eu te louvo porque me fizeste de modo especial e admirável.", ref: "Salmos 139:14" },
+    { texto: "Que ele te conceda o desejo do teu coração e leve a efeito todos os teus planos.", ref: "Salmos 20:4" },
+    { texto: "Ensina-nos a contar os nossos dias para que o nosso coração alcance sabedoria.", ref: "Salmos 90:12" },
+    { texto: "Aquele que começou boa obra em vocês vai completá-la até o dia de Cristo Jesus.", ref: "Filipenses 1:6" },
+    { texto: "As misericórdias do Senhor renovam-se cada manhã. Grande é a tua fidelidade.", ref: "Lamentações 3:22-23" },
+    { texto: "Tu me farás conhecer a vereda da vida, a alegria plena da tua presença, eterno prazer à tua direita.", ref: "Salmos 16:11" },
+    { texto: "Aqueles que esperam no Senhor renovam as suas forças. Voam alto como águias; correm e não ficam exaustos, andam e não se cansam.", ref: "Isaías 40:31" },
+    { texto: "Confie no Senhor de todo o seu coração e não se apoie em seu próprio entendimento.", ref: "Provérbios 3:5" },
+    { texto: "O Senhor, o seu Deus, está em seu meio, poderoso para salvar. Ele se regozijará em você com brados de alegria.", ref: "Sofonias 3:17" },
+    { texto: "Não nos cansemos de fazer o bem, pois no tempo próprio colheremos, se não desanimarmos.", ref: "Gálatas 6:9" },
+    { texto: "Tudo o que fizerem, façam de todo o coração, como para o Senhor.", ref: "Colossenses 3:23" },
+    { texto: "Deixem vir a mim as crianças, não as impeçam; pois o Reino dos céus pertence aos que são semelhantes a elas.", ref: "Mateus 19:14" },
+  ],
+};
+async function configAniversario() {
+  try { const d = await getDoc(doc(db, "conteudo", "aniversario")); if (d.exists()) return { ...ANIV_PADRAO, ...d.data() }; } catch (e) { console.error(e); }
+  return ANIV_PADRAO;
+}
+// Versículo automático: escolhido pelo e-mail + ano, então fica o mesmo o dia todo e muda a cada ano.
+function versiculoAuto(lista, email) {
+  if (!lista?.length) return { texto: "", ref: "" };
+  const chave = email + new Date().getFullYear();
+  let h = 0; for (const c of chave) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return lista[h % lista.length];
+}
+async function mensagemAniversario(email, nome, cfg) {
+  cfg = cfg || await configAniversario();
+  let pers = null;
+  try { const p = await getDoc(doc(db, "mensagensAniversario", email)); if (p.exists()) pers = p.data(); } catch (e) { console.error(e); }
+  const auto = versiculoAuto(cfg.versiculos, email);
+  const temVers = pers && pers.versiculo;
+  return {
+    nome: primeiroNome(nome), nomeCompleto: nome,
+    mensagem: (pers && pers.mensagem) || cfg.mensagem,
+    versiculo: temVers ? pers.versiculo : auto.texto,
+    ref: temVers ? (pers.referencia || "") : auto.ref,
+    personalizada: !!pers,
+  };
+}
+function textoWhatsApp(m) {
+  return `Feliz aniversário, ${m.nome}! 🎉\n\n${m.mensagem}${m.versiculo ? `\n\n"${m.versiculo}"${m.ref ? ` (${m.ref})` : ""}` : ""}\n\nCom carinho, equipe CN Kids 💙`;
+}
+function quebrarLinhas(ctx, texto, largura) {
+  const out = []; let linha = "";
+  for (const p of String(texto).split(/\s+/)) {
+    const t = linha ? linha + " " + p : p;
+    if (ctx.measureText(t).width > largura && linha) { out.push(linha); linha = p; } else linha = t;
+  }
+  if (linha) out.push(linha);
+  return out;
+}
+const logoImg = new Promise((ok) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ok(null); i.src = "logo.png"; });
+async function gerarBanner(m) {
+  const W = 1080, H = 1350;
+  const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+  const c = cv.getContext("2d");
+  try { await Promise.all(["800 90px Nunito", "600 40px Nunito", "italic 600 40px Nunito"].map((f) => document.fonts.load(f))); } catch (e) {}
+  c.fillStyle = "#FFFCF6"; c.fillRect(0, 0, W, H);
+  // confete nas cores do logo
+  const cores = ["#357BAA", "#F2C55C", "#DE6280", "#AECB64", "#5892B8", "#EC9A45"];
+  let seed = 7; const rnd = () => ((seed = (seed * 9301 + 49297) % 233280) / 233280);
+  for (let i = 0; i < 70; i++) {
+    const zona = i % 3; // faixa de cima, faixa de baixo ou laterais (longe do texto)
+    const x = zona === 2 ? (rnd() < 0.5 ? rnd() * 60 : W - rnd() * 60) : rnd() * W;
+    const y = zona === 0 ? rnd() * 100 : zona === 1 ? H - rnd() * 130 : 100 + rnd() * (H - 230), r = 8 + rnd() * 16;
+    c.fillStyle = cores[i % cores.length]; c.globalAlpha = 0.85;
+    c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+  }
+  c.globalAlpha = 1;
+  const logo = await logoImg;
+  if (logo) { const lw = 420, lh = lw * logo.height / logo.width; c.drawImage(logo, (W - lw) / 2, 120, lw, lh); }
+  c.textAlign = "center";
+  c.fillStyle = "#B83F5E"; c.font = "800 64px Nunito, sans-serif"; c.fillText("Feliz aniversário,", W / 2, 400);
+  c.fillStyle = "#2C6C99";
+  let tam = 110; c.font = `800 ${tam}px Nunito, sans-serif`;
+  while (c.measureText(m.nome + "!").width > W - 140 && tam > 50) { tam -= 6; c.font = `800 ${tam}px Nunito, sans-serif`; }
+  c.fillText(m.nome + "!", W / 2, 400 + tam + 10);
+  let y = 400 + tam + 90;
+  c.fillStyle = "#1E293B"; c.font = "600 40px Nunito, sans-serif";
+  for (const l of quebrarLinhas(c, m.mensagem, W - 200).slice(0, 5)) { c.fillText(l, W / 2, y); y += 54; }
+  if (m.versiculo) {
+    y += 30;
+    const linhas = (() => { c.font = "italic 600 38px Nunito, sans-serif"; return quebrarLinhas(c, `“${m.versiculo}”`, W - 260).slice(0, 7); })();
+    const boxH = 50 + linhas.length * 52 + (m.ref ? 64 : 0) + 20;
+    c.fillStyle = "#FDF3DC"; const bx = 90, bw = W - 180;
+    c.beginPath(); c.roundRect ? c.roundRect(bx, y, bw, boxH, 32) : c.rect(bx, y, bw, boxH); c.fill();
+    c.fillStyle = "#5C3D00"; c.font = "italic 600 38px Nunito, sans-serif";
+    let yy = y + 64; for (const l of linhas) { c.fillText(l, W / 2, yy); yy += 52; }
+    if (m.ref) { c.font = "800 34px Nunito, sans-serif"; c.fillStyle = "#7A5200"; c.fillText(m.ref, W / 2, yy + 22); }
+    y += boxH;
+  }
+  c.fillStyle = "#5B6472"; c.font = "700 34px Nunito, sans-serif"; c.fillText("Com carinho, equipe CN Kids", W / 2, Math.min(H - 150, y + 80));
+  return await new Promise((ok) => cv.toBlob(ok, "image/png"));
+}
+// Gera a imagem e mostra numa janela com "Compartilhar" e "Baixar"
+// (o compartilhamento precisa de um toque direto, por isso é um segundo botão).
+async function compartilharBanner(m) {
+  const blob = await gerarBanner(m);
+  const nomeArq = `aniversario-${(m.nome || "cnkids").toLowerCase().normalize("NFD").replace(/[^a-z0-9]+/g, "-")}.png`;
+  S.banner = { file: new File([blob], nomeArq, { type: "image/png" }), texto: textoWhatsApp(m) };
+  const url = URL.createObjectURL(blob);
+  const podeComp = navigator.canShare && navigator.canShare({ files: [S.banner.file] });
+  document.getElementById("bannerModal")?.remove();
+  document.body.insertAdjacentHTML("beforeend", `<div id="bannerModal" role="dialog" aria-modal="true" aria-label="Banner de aniversário" style="position:fixed;inset:0;background:rgba(30,41,59,.7);z-index:20;display:flex;align-items:center;justify-content:center;padding:16px">
+    <div class="card" style="max-width:420px;width:100%;max-height:100%;overflow:auto">
+      <img src="${url}" alt="Banner de aniversário de ${esc(m.nome)}" style="width:100%;border-radius:12px">
+      ${podeComp ? '<button class="btn" data-act="shareBanner">Compartilhar (WhatsApp…)</button>' : ""}
+      <a class="btn ${podeComp ? "sec" : ""}" href="${url}" download="${esc(nomeArq)}">Baixar imagem</a>
+      <button class="btn sec" data-act="fecharBanner">Fechar</button>
+    </div></div>`);
+}
+acoes.shareBanner = async () => {
+  try { await navigator.share({ files: [S.banner.file], text: S.banner.texto }); }
+  catch (e) { if (e.name !== "AbortError") toast("Não deu para compartilhar. Use \"Baixar imagem\"."); }
+};
+acoes.fecharBanner = () => document.getElementById("bannerModal")?.remove();
+function cardBanner(m, proprio) {
+  return `<div class="card" style="background:#fff;border:3px solid #F2C55C;position:relative;overflow:hidden">
+    <div aria-hidden="true" style="position:absolute;inset:0 0 auto 0;height:10px;background:linear-gradient(90deg,#357BAA 0 16%,#F2C55C 16% 33%,#DE6280 33% 50%,#AECB64 50% 66%,#5892B8 66% 83%,#EC9A45 83%)"></div>
+    <span class="label-top" style="color:var(--rosa);margin-top:6px">${proprio ? "HOJE É O SEU DIA!" : "ANIVERSÁRIO"}</span>
+    <h2 style="font-size:24px;color:var(--azul)">Feliz aniversário, ${esc(m.nome)}!</h2>
+    <p>${esc(m.mensagem)}</p>
+    ${m.versiculo ? `<div class="card amarelo" style="padding:12px 14px"><p style="font-style:italic">“${esc(m.versiculo)}”</p>${m.ref ? `<p class="small" style="font-weight:800;color:var(--amarelo-texto)">${esc(m.ref)}</p>` : ""}</div>` : ""}
+    <button class="btn ${proprio ? "" : "sec"}" data-act="banner" data-email="${esc(m.email)}" data-nome="${esc(m.nomeCompleto)}">Baixar banner para compartilhar</button>
+  </div>`;
+}
+acoes.banner = async (d) => { await compartilharBanner({ ...(await mensagemAniversario(d.email, d.nome)), email: d.email }); };
+acoes.anivWhats = async (d) => {
+  const w = window.open("", "_blank"); // abre já no toque, para o navegador não bloquear
+  const m = await mensagemAniversario(d.email, d.nome);
+  const url = "https://wa.me/?text=" + encodeURIComponent(textoWhatsApp(m));
+  if (w) w.location.href = url; else location.href = url;
+};
+
 // ---------- ações (cliques e formulários) ----------
-const acoes = {};
-const forms = {};
 document.addEventListener("click", async (ev) => {
   const el = ev.target.closest("[data-act]");
   if (!el) return;
@@ -199,6 +339,8 @@ async function rota() {
     if (r === "coord-pessoas" && isAdmin()) return await telaPessoas();
     if (r === "coord-importar" && isAdmin()) return telaImportar();
     if (r === "coord-trilha" && isAdmin()) return telaEditarTrilha();
+    if (r === "coord-aniversario" && isAdmin()) return await telaConfigAniv();
+    if (r.startsWith("coord-aniv/") && isCoord()) return await telaPersonalizarAniv(decodeURIComponent(r.slice(11)));
     return await telaInicio();
   } catch (e) { show(`<div class="page"><p class="erro">${esc(erroMsg(e))}</p></div>${nav(r)}`); }
 }
@@ -402,13 +544,14 @@ async function telaInicio() {
   const dev = devSnap.exists() ? devSnap.data() : null;
   const feitas = (S.me.trilha || []).filter((id) => TRILHA().some((t) => t.id === id)).length;
   const prox = TRILHA().find((t) => !(S.me.trilha || []).includes(t.id));
-  const msg = `Feliz aniversário${aniv.length === 1 ? ", " + primeiroNome(aniv[0]) : ""}! Que Deus abençoe sua vida e seu serviço no CN Kids. Com carinho, equipe CN Kids.`;
+  const msg = `Feliz aniversário${aniv.length === 1 ? ", " + primeiroNome(aniv[0]) : ""}! 🎉 Que Deus abençoe sua vida e seu serviço no CN Kids. Com carinho, equipe CN Kids.`;
+  const minhaMsg = souEu ? { ...(await mensagemAniversario(S.me.id, S.me.nome)), email: S.me.id } : null;
   show(`<div class="page">
     <div class="row between">
       <div class="stack" style="gap:2px"><div class="row" style="gap:8px"><img src="logo.png" alt="CN Kids" class="logo-small"><span class="small muted" style="font-weight:800;letter-spacing:.06em">VOLUNTÁRIOS</span></div>
       <h1>Olá, ${esc(primeiroNome(S.me.nome))}!</h1></div>
     </div>
-    ${souEu ? `<div class="card amarelo"><h2>Feliz aniversário, ${esc(primeiroNome(S.me.nome))}!</h2><p>Hoje o CN Kids celebra a sua vida. Obrigado por servir com a gente!</p></div>` : ""}
+    ${minhaMsg ? cardBanner(minhaMsg, true) : ""}
     ${aniv.length ? `<div class="card rosa"><h2 style="color:#fff">Aniversariantes de hoje</h2><p>${esc(aniv.join(", "))}</p>
       <a class="btn branco" style="align-self:flex-start" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Enviar parabéns no WhatsApp</a></div>` : ""}
     ${dev ? `<div class="card amarelo"><span class="label-top" style="color:var(--amarelo-texto)">DEVOCIONAL DO DIA</span><h2>${esc(dev.titulo)}</h2>
@@ -537,6 +680,7 @@ async function telaCoord() {
   ]);
   const pend = pendSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
   const aniv = anivSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => semana.indexOf(a.mmdd) - semana.indexOf(b.mmdd));
+  await Promise.all(aniv.map(async (a) => { try { a.pers = (await getDoc(doc(db, "mensagensAniversario", a.id))).exists(); } catch (e) { a.pers = false; } }));
   const hor = horSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
   const dev = devSnap.exists() ? devSnap.data() : {};
   const hoje = semana[0];
@@ -562,9 +706,12 @@ async function telaCoord() {
     <div class="card"><h2>Aniversariantes da semana</h2>
       ${aniv.length ? aniv.map((a) => {
         const [m, d] = a.mmdd.split("-");
-        const msg = `Feliz aniversário, ${primeiroNome(a.nome)}! Que Deus abençoe sua vida e seu serviço no CN Kids. Com carinho, equipe CN Kids.`;
-        return `<div class="person"><div class="info"><b>${esc(a.nome)}</b><span class="small muted">${a.mmdd === hoje ? "Hoje" : `${d}/${m}`}</span></div>
-          <a class="btn small ${a.mmdd === hoje ? "" : "sec"}" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">WhatsApp</a></div>`;
+        return `<div class="person" style="flex-wrap:wrap"><div class="info" style="min-width:140px"><b>${esc(a.nome)}</b><span class="small muted">${a.mmdd === hoje ? "Hoje" : `${d}/${m}`}${a.pers ? " · mensagem personalizada" : ""}</span></div>
+          <div class="row" style="gap:4px;flex-wrap:wrap">
+            <button class="btn small ${a.mmdd === hoje ? "" : "sec"}" data-act="anivWhats" data-email="${esc(a.id)}" data-nome="${esc(a.nome)}">WhatsApp</button>
+            <button class="btn small sec" data-act="banner" data-email="${esc(a.id)}" data-nome="${esc(a.nome)}">Banner</button>
+            <a class="btn small sec" href="#coord-aniv/${encodeURIComponent(a.id)}">Personalizar</a>
+          </div></div>`;
       }).join("") : '<p class="small muted">Nenhum nesta semana.</p>'}
     </div>
 
@@ -588,6 +735,7 @@ async function telaCoord() {
     ${isAdmin() ? `<div class="card"><h2>Administração</h2>
       <a class="btn sec" href="#coord-pessoas">Voluntários e perfis de acesso</a>
       <a class="btn sec" href="#coord-trilha">Editar trilha de onboarding</a>
+      <a class="btn sec" href="#coord-aniversario">Mensagem e versículos de aniversário</a>
       <a class="btn sec" href="#coord-importar">Importar planilha do Google Forms</a></div>` : ""}
   </div>${nav("coord")}`);
 }
@@ -642,6 +790,62 @@ async function telaPessoas() {
 acoes.status = async (d) => {
   if (d.s === "inativo" && !confirm("Desativar o acesso desta pessoa?")) return;
   await updateDoc(doc(db, "voluntarios", d.id), { status: d.s }); rota();
+};
+
+// ---------- aniversário: personalizar para uma pessoa (coordenação) ----------
+async function telaPersonalizarAniv(email) {
+  const [a, p, cfg] = await Promise.all([getDoc(doc(db, "aniversarios", email)), getDoc(doc(db, "mensagensAniversario", email)), configAniversario()]);
+  const nome = a.exists() ? a.data().nome : email;
+  const v = p.exists() ? p.data() : {};
+  const auto = versiculoAuto(cfg.versiculos, email);
+  show(`<div class="page">
+    <a href="#coord" class="small">← Coordenação</a>
+    <h1>Aniversário de ${esc(primeiroNome(nome))}</h1>
+    <p class="small muted">Deixe em branco para usar a mensagem padrão e o versículo automático. O que você preencher aqui vale só para ${esc(primeiroNome(nome))}.</p>
+    <form data-form="personalizarAniv" class="stack" data-email="${esc(email)}">
+      <div class="field"><label for="pm">Mensagem</label><textarea id="pm" name="mensagem" maxlength="400" placeholder="${esc(cfg.mensagem)}">${esc(v.mensagem)}</textarea></div>
+      <div class="field"><label for="pv">Versículo</label><textarea id="pv" name="versiculo" maxlength="400" style="min-height:80px" placeholder="${esc(auto.texto)}">${esc(v.versiculo)}</textarea></div>
+      <div class="field"><label for="pr">Referência</label><input id="pr" name="referencia" maxlength="60" placeholder="${esc(auto.ref)}" value="${esc(v.referencia)}"></div>
+      <p class="erro"></p>
+      <button class="btn" type="submit">Salvar</button>
+      ${p.exists() ? '<button type="button" class="btn sec" data-act="limparAniv" data-email="' + esc(email) + '">Voltar ao automático</button>' : ""}
+      <button type="button" class="btn sec" data-act="banner" data-email="${esc(email)}" data-nome="${esc(nome)}">Ver banner</button>
+    </form>
+  </div>${nav("coord")}`);
+}
+forms.personalizarAniv = async (v, f) => {
+  const dados = { mensagem: (v.mensagem || "").trim(), versiculo: (v.versiculo || "").trim(), referencia: (v.referencia || "").trim(), por: S.me.id, em: serverTimestamp() };
+  if (!dados.mensagem && !dados.versiculo) await deleteDoc(doc(db, "mensagensAniversario", f.dataset.email));
+  else await setDoc(doc(db, "mensagensAniversario", f.dataset.email), dados);
+  toast("Mensagem salva."); location.hash = "#coord";
+};
+acoes.limparAniv = async (d) => { await deleteDoc(doc(db, "mensagensAniversario", d.email)); toast("Voltou ao automático."); location.hash = "#coord"; };
+
+// ---------- aniversário: mensagem padrão e lista de versículos (super administrador) ----------
+async function telaConfigAniv() {
+  const cfg = await configAniversario();
+  show(`<div class="page">
+    <a href="#coord" class="small">← Coordenação</a>
+    <h1>Mensagem de aniversário</h1>
+    <p class="small muted">No dia do aniversário, o voluntário vê um banner com esta mensagem e um versículo sorteado da lista abaixo (o mesmo o dia todo). A coordenação pode personalizar para alguém específico em "Aniversariantes da semana".</p>
+    <form data-form="configAniv" class="stack">
+      <div class="field"><label for="cm">Mensagem padrão</label><textarea id="cm" name="mensagem" required maxlength="400">${esc(cfg.mensagem)}</textarea></div>
+      <div class="field"><label for="cv">Versículos (um por linha, no formato: texto | referência)</label>
+        <textarea id="cv" name="versiculos" required style="min-height:260px">${esc(cfg.versiculos.map((x) => `${x.texto} | ${x.ref}`).join("\n"))}</textarea></div>
+      <p class="erro"></p>
+      <button class="btn" type="submit">Salvar</button>
+      <button type="button" class="btn sec" data-act="banner" data-email="${esc(S.me.id)}" data-nome="${esc(S.me.nome)}">Ver exemplo de banner</button>
+    </form>
+  </div>${nav("coord")}`);
+}
+forms.configAniv = async (v) => {
+  const versiculos = String(v.versiculos || "").split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+    const i = l.lastIndexOf("|");
+    return i > 0 ? { texto: l.slice(0, i).trim(), ref: l.slice(i + 1).trim() } : { texto: l, ref: "" };
+  });
+  if (!versiculos.length) throw Object.assign(new Error(), { userMsg: "Coloque pelo menos um versículo." });
+  await setDoc(doc(db, "conteudo", "aniversario"), { mensagem: v.mensagem.trim(), versiculos, atualizadoEm: serverTimestamp(), por: S.me.id });
+  toast("Mensagem de aniversário salva.");
 };
 
 // ---------- administração: editar a trilha ----------
