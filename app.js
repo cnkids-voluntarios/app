@@ -9,8 +9,8 @@ import {
   getFirestore, connectFirestoreEmulator, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc, collection,
   query, where, orderBy, limit, writeBatch, runTransaction, serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
-import { firebaseConfig } from "./firebase-config.js?v=6";
-import { CULTOS, TRILHA as TRILHA_PADRAO, PERFIS } from "./config.js?v=6";
+import { firebaseConfig } from "./firebase-config.js?v=7";
+import { CULTOS, TRILHA as TRILHA_PADRAO, PERFIS } from "./config.js?v=7";
 
 const fb = initializeApp(firebaseConfig);
 const auth = getAuth(fb);
@@ -335,6 +335,7 @@ async function rota() {
     if (r === "eventos") return await telaEventos();
     if (r === "trilha") return telaTrilha();
     if (r === "perfil") return telaPerfil();
+    if (r === "biblioteca") return await telaBiblioteca();
     if (r === "coord" && isCoord()) return await telaCoord();
     if (r === "coord-pessoas" && isAdmin()) return await telaPessoas();
     if (r === "coord-importar" && isAdmin()) return telaImportar();
@@ -534,10 +535,11 @@ forms.confirmar = async (v) => {
 
 // ---------- início ----------
 async function telaInicio() {
-  const [anivSnap, devSnap, evs] = await Promise.all([
+  const [anivSnap, devSnap, evs, mats] = await Promise.all([
     getDocs(query(collection(db, "aniversarios"), where("mmdd", "==", proximosMmdd(1)[0]))),
     getDoc(doc(db, "conteudo", "devocional")),
     proximosEventos(2),
+    materiaisDoMes(mesAtual()),
   ]);
   const souEu = anivSnap.docs.some((d) => d.id === S.me.id);
   const aniv = anivSnap.docs.filter((d) => d.id !== S.me.id).map((d) => d.data().nome).filter(Boolean);
@@ -556,6 +558,7 @@ async function telaInicio() {
       <a class="btn branco" style="align-self:flex-start" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Enviar parabéns no WhatsApp</a></div>` : ""}
     ${dev ? `<div class="card amarelo"><span class="label-top" style="color:var(--amarelo-texto)">DEVOCIONAL DO DIA</span><h2>${esc(dev.titulo)}</h2>
       ${dev.referencia ? `<p class="small" style="font-weight:700">${esc(dev.referencia)}</p>` : ""}<p style="white-space:pre-line">${esc(dev.texto)}</p></div>` : ""}
+    ${cardMaterialMes(mats)}
     <div class="stack"><div class="row between"><h2>Próximos eventos</h2><a href="#eventos" class="small">Ver todos</a></div>
       ${evs.length ? evs.map(cardEventoMini).join("") : '<p class="muted small">Nenhum evento marcado.</p>'}</div>
     <a class="card verde" href="#trilha" style="color:var(--texto)">
@@ -574,6 +577,56 @@ async function proximosEventos(n, tipo) {
   const snap = await getDocs(query(collection(db, "eventos"), where("inicio", ">=", hojeISO()), orderBy("inicio"), limit(100)));
   return snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((e) => !tipo || e.tipo === tipo).slice(0, n);
 }
+
+// ---------- material do mês e biblioteca ----------
+const NOMES_MES = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
+const mesAtual = () => hojeISO().slice(0, 7);
+const nomeMes = (ym) => { const [y, m] = String(ym).split("-"); return `${NOMES_MES[+m - 1] || ""} de ${y}`; };
+async function materiaisDoMes(ym) {
+  const snap = await getDocs(query(collection(db, "materiais"), where("mes", "==", ym)));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => String(a.titulo).localeCompare(String(b.titulo), "pt-BR"));
+}
+function itemMaterial(m, podeApagar) {
+  return `<div class="person"><div class="info"><b style="white-space:normal">${esc(m.titulo)}</b>${m.descricao ? `<span class="small muted" style="white-space:pre-line">${esc(m.descricao)}</span>` : ""}</div>
+    <div class="stack" style="gap:4px;align-items:flex-end"><a class="btn small" href="${esc(m.link)}" target="_blank" rel="noopener">Abrir</a>
+    ${podeApagar ? `<button class="linkbtn small" style="color:var(--erro);padding:0;min-height:32px" data-act="apagarMaterial" data-id="${esc(m.id)}">Apagar</button>` : ""}</div></div>`;
+}
+function cardMaterialMes(mats) {
+  if (!mats.length && !isCoord()) return `<a class="card azul" href="#biblioteca" style="color:var(--texto)"><h2>Biblioteca de materiais</h2><p class="small">Materiais de ministração dos meses anteriores.</p></a>`;
+  return `<div class="card azul"><span class="label-top" style="color:var(--azul-escuro)">MATERIAL DE MINISTRAÇÃO · ${esc(nomeMes(mesAtual()).toUpperCase())}</span>
+    ${mats.length ? `<div class="card" style="padding:4px 14px;gap:0">${mats.map((m) => itemMaterial(m, false)).join("")}</div>` : '<p class="small">Nenhum material publicado para este mês ainda.</p>'}
+    <div class="row between"><a href="#biblioteca" class="small">Ver biblioteca</a>${isCoord() ? '<a href="#biblioteca" class="small">+ Publicar material</a>' : ""}</div></div>`;
+}
+async function telaBiblioteca() {
+  const snap = await getDocs(query(collection(db, "materiais"), orderBy("mes", "desc")));
+  const todos = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const meses = [...new Set(todos.map((m) => m.mes))];
+  show(`<div class="page">
+    <a href="#inicio" class="small">← Início</a>
+    <h1>Biblioteca</h1>
+    <p class="muted">Materiais de ministração, organizados por mês.</p>
+    ${isCoord() ? `<details class="card" ${todos.length ? "" : "open"}><summary style="cursor:pointer;font-weight:800">Publicar material</summary>
+      <form data-form="material" class="stack" style="margin-top:10px">
+        <div class="field"><label for="mt">Título</label><input id="mt" name="titulo" required maxlength="120" placeholder="Ex.: Lição 1 · A criação"></div>
+        <div class="grid2"><div class="field"><label for="mm">Mês</label><input id="mm" name="mes" type="month" required value="${mesAtual()}"></div>
+        <div class="field"><label for="ml">Link</label><input id="ml" name="link" type="url" required placeholder="https://drive.google.com/…"></div></div>
+        <div class="field"><label for="md">Descrição (opcional)</label><textarea id="md" name="descricao" maxlength="500" style="min-height:70px"></textarea></div>
+        <p class="small muted">No Google Drive, deixe o arquivo como "Qualquer pessoa com o link".</p>
+        <p class="erro"></p><button class="btn" type="submit">Publicar</button>
+      </form></details>` : ""}
+    ${meses.length ? meses.map((ym) => `<div class="card" style="gap:0"><h2 style="margin-bottom:6px">${esc(nomeMes(ym))}${ym === mesAtual() ? ' <span class="pill verde" style="vertical-align:middle">mês atual</span>' : ""}</h2>
+      ${todos.filter((m) => m.mes === ym).map((m) => itemMaterial(m, isCoord())).join("")}</div>`).join("")
+      : '<p class="muted">Nenhum material publicado ainda.</p>'}
+  </div>${nav("inicio")}`);
+}
+forms.material = async (v) => {
+  const link = String(v.link || "").trim();
+  if (!/^https:\/\//i.test(link)) throw Object.assign(new Error(), { userMsg: "O link precisa começar com https://" });
+  if (!/^\d{4}-\d{2}$/.test(v.mes)) throw Object.assign(new Error(), { userMsg: "Escolha o mês." });
+  await addDoc(collection(db, "materiais"), { titulo: v.titulo.trim(), mes: v.mes, link, descricao: (v.descricao || "").trim(), criadoPor: S.me.id, criadoEm: serverTimestamp() });
+  toast("Material publicado."); rota();
+};
+acoes.apagarMaterial = async (d) => { if (!confirm("Apagar este material da biblioteca?")) return; await deleteDoc(doc(db, "materiais", d.id)); toast("Material apagado."); rota(); };
 
 // ---------- eventos ----------
 async function telaEventos() {
