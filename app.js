@@ -9,8 +9,8 @@ import {
   getFirestore, connectFirestoreEmulator, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc, collection,
   query, where, orderBy, limit, writeBatch, runTransaction, serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
-import { firebaseConfig } from "./firebase-config.js";
-import { CULTOS, TRILHA, PERFIS } from "./config.js";
+import { firebaseConfig } from "./firebase-config.js?v=4";
+import { CULTOS, TRILHA, PERFIS } from "./config.js?v=4";
 
 const fb = initializeApp(firebaseConfig);
 const auth = getAuth(fb);
@@ -33,7 +33,7 @@ const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const emailId = (e) => String(e || "").trim().toLowerCase();
 const rank = () => RANK[S.me?.perfil] ?? 0;
 const isCoord = () => rank() >= 1;
-const isAdmin = () => rank() >= 2;
+const isAdmin = () => rank() >= 3; // importar planilha e mudar perfis: só super administrador(a)
 const pad = (n) => String(n).padStart(2, "0");
 const hojeISO = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 const mmdd = (iso) => (iso && /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso.slice(5) : "");
@@ -620,7 +620,7 @@ async function telaPessoas() {
           <span class="small muted">${p.status === "ativo" ? (p.dadosConfirmados ? "Ativo" : "Ativo · ainda não acessou") : p.status === "pendente" ? "Pendente" : "Inativo"}${p.nascimento ? " · " + esc(fmtData(p.nascimento)) : ""}</span>
           <details><summary class="small" style="cursor:pointer;font-weight:700;padding:4px 0">Ver dados</summary><div class="stack" style="gap:2px">${detalhesPessoa(p)}</div></details></div>
         <select aria-label="Perfil de ${esc(p.nome)}" data-perfil="${esc(p.id)}" style="width:auto" ${p.id === S.me.id || !podeDar(p.perfil) ? "disabled" : ""}>
-          ${Object.entries(PERFIS).filter(([k]) => podeDar(k) || k === p.perfil).map(([k, l]) => `<option value="${k}" ${k === p.perfil ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+          ${Object.entries({ ...PERFIS, ...(PERFIS[p.perfil] ? {} : { [p.perfil]: p.perfil }) }).filter(([k]) => podeDar(k) || k === p.perfil).map(([k, l]) => `<option value="${k}" ${k === p.perfil ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
         ${p.id !== S.me.id && podeDar(p.perfil) ? `<button class="btn small ${p.status === "inativo" ? "" : "perigo"}" data-act="status" data-id="${esc(p.id)}" data-s="${p.status === "inativo" ? "ativo" : "inativo"}">${p.status === "inativo" ? "Reativar" : "Desativar"}</button>` : ""}
       </div>`).join("")}
     </div>

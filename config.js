@@ -29,6 +29,5 @@ export const TRILHA = [
 export const PERFIS = {
   voluntario: "Voluntário(a)",
   coordenador: "Coordenador(a)",
-  admin: "Administrador(a)",
   superadmin: "Super administrador(a)",
 };
