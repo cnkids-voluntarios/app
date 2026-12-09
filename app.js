@@ -9,8 +9,8 @@ import {
   getFirestore, connectFirestoreEmulator, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc, collection,
   query, where, orderBy, limit, writeBatch, runTransaction, serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
-import { firebaseConfig } from "./firebase-config.js?v=7";
-import { CULTOS, TRILHA as TRILHA_PADRAO, PERFIS } from "./config.js?v=7";
+import { firebaseConfig } from "./firebase-config.js?v=10";
+import { CULTOS, TRILHA as TRILHA_PADRAO, PERFIS } from "./config.js?v=10";
 
 const fb = initializeApp(firebaseConfig);
 const auth = getAuth(fb);
@@ -74,6 +74,8 @@ function erroMsg(e) {
   return m[c] || "Algo deu errado. Tente de novo.";
 }
 const icon = {
+  feed: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>',
+  oracao: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8z"/></svg>',
   casa: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10l9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
   cal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>',
   livro: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>',
@@ -84,7 +86,7 @@ const icon = {
 };
 
 function nav(atual) {
-  const itens = [["inicio", "Início", icon.casa], ["eventos", "Eventos", icon.cal], ["trilha", "Trilha", icon.livro], ["perfil", "Perfil", icon.pessoa]];
+  const itens = [["inicio", "Início", icon.casa], ["feed", "Feed", icon.feed], ["eventos", "Eventos", icon.cal], ["oracao", "Oração", icon.oracao], ["perfil", "Perfil", icon.pessoa]];
   if (isCoord()) itens.push(["coord", "Coordenação", icon.painel]);
   return `<nav class="nav" aria-label="Menu"><div class="inner">${itens.map(([r, l, i]) =>
     `<a href="#${r}" ${atual === r ? 'aria-current="page"' : ""}>${i}${l}</a>`).join("")}</div></nav>`;
@@ -323,12 +325,22 @@ async function iniciar(u) {
 }
 
 // ---------- roteamento ----------
+// Se uma tela mais lenta terminar depois de uma mais nova, desenha de novo a tela atual.
+let rotaSeq = 0, rotaFeita = 0;
 async function rota() {
+  const meu = ++rotaSeq;
+  try { await rotaTela(); }
+  finally {
+    if (meu < rotaFeita) rota();
+    else rotaFeita = meu;
+  }
+}
+async function rotaTela() {
   if (!S.user || !S.user.emailVerified) return;
   const r = (location.hash || "#inicio").slice(1);
   if (!S.me) return telaCadastro();
   if (S.me.status === "inativo") return show(`<div class="center-screen"><img src="logo.png" alt="CN Kids" class="logo-big"><h1>Acesso desativado</h1><p>Fale com a coordenação de voluntários do CN Kids.</p><button class="btn sec" data-act="sair">Sair</button></div>`);
-  if (S.me.status === "pendente") return r === "trilha" ? telaTrilha() : telaPendente();
+  if (S.me.status === "pendente") return r === "trilha" ? telaTrilha() : r === "coordenacoes" ? await telaCoordenacoes() : telaPendente();
   if (!S.me.dadosConfirmados) return telaConfirmar();
   carregando();
   try {
@@ -336,6 +348,10 @@ async function rota() {
     if (r === "trilha") return telaTrilha();
     if (r === "perfil") return telaPerfil();
     if (r === "biblioteca") return await telaBiblioteca();
+    if (r === "coordenacoes") return await telaCoordenacoes();
+    if (r === "oracao") return await telaOracao();
+    if (r === "feed") return await telaFeed();
+    if (r === "coord-checkins" && isCoord()) return await telaCheckins();
     if (r === "coord" && isCoord()) return await telaCoord();
     if (r === "coord-pessoas" && isAdmin()) return await telaPessoas();
     if (r === "coord-importar" && isAdmin()) return telaImportar();
@@ -535,11 +551,12 @@ forms.confirmar = async (v) => {
 
 // ---------- início ----------
 async function telaInicio() {
-  const [anivSnap, devSnap, evs, mats] = await Promise.all([
+  const [anivSnap, devSnap, evs, mats, meusCheckins] = await Promise.all([
     getDocs(query(collection(db, "aniversarios"), where("mmdd", "==", proximosMmdd(1)[0]))),
     getDoc(doc(db, "conteudo", "devocional")),
     proximosEventos(2),
     materiaisDoMes(mesAtual()),
+    meusCheckinsHoje(),
   ]);
   const souEu = anivSnap.docs.some((d) => d.id === S.me.id);
   const aniv = anivSnap.docs.filter((d) => d.id !== S.me.id).map((d) => d.data().nome).filter(Boolean);
@@ -558,6 +575,7 @@ async function telaInicio() {
       <a class="btn branco" style="align-self:flex-start" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Enviar parabéns no WhatsApp</a></div>` : ""}
     ${dev ? `<div class="card amarelo"><span class="label-top" style="color:var(--amarelo-texto)">DEVOCIONAL DO DIA</span><h2>${esc(dev.titulo)}</h2>
       ${dev.referencia ? `<p class="small" style="font-weight:700">${esc(dev.referencia)}</p>` : ""}<p style="white-space:pre-line">${esc(dev.texto)}</p></div>` : ""}
+    ${cardCheckin(meusCheckins)}
     ${cardMaterialMes(mats)}
     <div class="stack"><div class="row between"><h2>Próximos eventos</h2><a href="#eventos" class="small">Ver todos</a></div>
       ${evs.length ? evs.map(cardEventoMini).join("") : '<p class="muted small">Nenhum evento marcado.</p>'}</div>
@@ -565,6 +583,7 @@ async function telaInicio() {
       <div class="row between"><h2>Sua trilha de onboarding</h2><b style="color:var(--verde-texto)">${feitas} de ${TRILHA().length}</b></div>
       <div class="progress"><div style="width:${Math.round((feitas / Math.max(1, TRILHA().length)) * 100)}%"></div></div>
       <p class="small">${prox ? "Próxima etapa: " + esc(prox.titulo) : "Trilha concluída!"}</p></a>
+    <a class="card" href="#coordenacoes" style="color:var(--texto)"><h2>Nossas coordenações</h2><p class="small muted">Conheça quem cuida de cada área do CN Kids.</p></a>
   </div>${nav("inicio")}`);
 }
 function dataBox(iso) { const d = new Date(iso); return `<div class="date"><b>${pad(d.getDate())}</b><span>${MESES[d.getMonth()]}</span></div>`; }
@@ -577,6 +596,272 @@ async function proximosEventos(n, tipo) {
   const snap = await getDocs(query(collection(db, "eventos"), where("inicio", ">=", hojeISO()), orderBy("inicio"), limit(100)));
   return snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((e) => !tipo || e.tipo === tipo).slice(0, n);
 }
+
+// ---------- check-in de presença ----------
+const DIA_SEMANA = { domingo: 0, segunda: 1, "terça": 2, terca: 2, quarta: 3, quinta: 4, sexta: 5, "sábado": 6, sabado: 6 };
+function diaDoCulto(c) { const p = String(c).trim().split(/[\s-]/)[0].toLowerCase(); return p in DIA_SEMANA ? DIA_SEMANA[p] : -1; }
+const cultosDeHoje = () => { const d = new Date().getDay(); return CULTOS.filter((c) => diaDoCulto(c) === d); };
+const slug = (t) => String(t).toLowerCase().normalize("NFD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+async function meusCheckinsHoje() {
+  if (!cultosDeHoje().length) return [];
+  const snap = await getDocs(query(collection(db, "checkins"), where("email", "==", S.me.id), where("data", "==", hojeISO())));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+function cardCheckin(feitos) {
+  const hoje = cultosDeHoje();
+  if (!hoje.length) return "";
+  const meus = listaCultos(S.me.coordenacao);
+  const ordem = [...hoje].sort((a, b) => (meus.includes(b) ? 1 : 0) - (meus.includes(a) ? 1 : 0));
+  return `<div class="card verde"><span class="label-top" style="color:var(--verde-texto)">CHECK-IN DE HOJE</span>
+    <p class="small">Chegou para servir? Marque sua presença no culto.</p>
+    ${ordem.map((c) => {
+      const f = feitos.find((x) => x.culto === c);
+      const hora = f?.em?.toDate ? `${pad(f.em.toDate().getHours())}:${pad(f.em.toDate().getMinutes())}` : "";
+      return f ? `<div class="row between" style="background:#fff;border-radius:12px;padding:8px 12px"><span><b>${esc(c)}</b><br><span class="small" style="color:var(--verde-texto);font-weight:800">Presença marcada${hora ? " às " + hora : ""}</span></span>
+          <button class="linkbtn small" data-act="desfazerCheckin" data-id="${esc(f.id)}">Desfazer</button></div>`
+        : `<button class="btn ${meus.includes(c) ? "" : "sec"}" data-act="checkin" data-culto="${esc(c)}">Fazer check-in · ${esc(c.replace(/^[^-]+-\s*/, ""))}</button>`;
+    }).join("")}</div>`;
+}
+acoes.checkin = async (d) => {
+  const id = `${hojeISO()}__${slug(d.culto)}__${S.me.id}`;
+  await setDoc(doc(db, "checkins", id), { email: S.me.id, nome: S.me.nome, culto: d.culto, data: hojeISO(), em: serverTimestamp() });
+  toast("Presença marcada. Bom culto!"); rota();
+};
+acoes.desfazerCheckin = async (d) => { if (!confirm("Desfazer o check-in?")) return; await deleteDoc(doc(db, "checkins", d.id)); rota(); };
+
+async function telaCheckins() {
+  const data = S.checkinData || hojeISO();
+  const snap = await getDocs(query(collection(db, "checkins"), where("data", "==", data)));
+  const lista = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const cultos = [...new Set([...CULTOS.filter((c) => lista.some((x) => x.culto === c)), ...lista.map((x) => x.culto)])];
+  const hora = (x) => x.em?.toDate ? `${pad(x.em.toDate().getHours())}:${pad(x.em.toDate().getMinutes())}` : "";
+  show(`<div class="page">
+    <a href="#coord" class="small">← Coordenação</a>
+    <h1>Check-ins de presença</h1>
+    <form data-form="checkinData" class="row" style="align-items:flex-end">
+      <div class="field" style="flex:1"><label for="cd">Dia</label><input id="cd" name="data" type="date" value="${data}" required></div>
+      <button class="btn small" type="submit">Ver</button>
+    </form>
+    <p class="small muted">${lista.length} check-in${lista.length === 1 ? "" : "s"} em ${esc(fmtData(data))}</p>
+    ${cultos.length ? cultos.map((c) => {
+      const p = lista.filter((x) => x.culto === c).sort((a, b) => String(a.nome).localeCompare(String(b.nome), "pt-BR"));
+      return `<div class="card" style="gap:0"><h2 style="margin-bottom:6px">${esc(c)} <span class="pill azul" style="vertical-align:middle">${p.length}</span></h2>
+        ${p.map((x) => `<div class="person"><div class="info"><b>${esc(x.nome)}</b><span class="small muted">${esc(hora(x))}</span></div>
+          <button class="linkbtn small" style="color:var(--erro)" data-act="desfazerCheckin" data-id="${esc(x.id)}" aria-label="Remover check-in de ${esc(x.nome)}">Remover</button></div>`).join("")}</div>`;
+    }).join("") : '<p class="muted">Nenhum check-in nesse dia.</p>'}
+    <div class="card"><h2>Baixar planilha</h2><p class="small muted">Todos os check-ins de um mês, para abrir no Excel ou no Google Planilhas.</p>
+      <form data-form="checkinCsv" class="row" style="align-items:flex-end">
+        <div class="field" style="flex:1"><label for="cm2">Mês</label><input id="cm2" name="mes" type="month" value="${data.slice(0, 7)}" required></div>
+        <button class="btn small" type="submit">Baixar</button>
+      </form></div>
+  </div>${nav("coord")}`);
+}
+forms.checkinData = (v) => { S.checkinData = v.data; rota(); };
+forms.checkinCsv = async (v) => {
+  const snap = await getDocs(query(collection(db, "checkins"), where("data", ">=", v.mes + "-01"), where("data", "<=", v.mes + "-31"), orderBy("data")));
+  const linhas = [["Data", "Culto", "Nome", "E-mail", "Hora"]];
+  snap.docs.map((d) => d.data()).sort((a, b) => (a.data + a.culto + a.nome).localeCompare(b.data + b.culto + b.nome, "pt-BR")).forEach((x) => {
+    const h = x.em?.toDate ? `${pad(x.em.toDate().getHours())}:${pad(x.em.toDate().getMinutes())}` : "";
+    linhas.push([fmtData(x.data), x.culto, x.nome, x.email, h]);
+  });
+  const csv = "\uFEFF" + linhas.map((l) => l.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(";")).join("\r\n");
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `checkins-${v.mes}.csv`; document.body.appendChild(a); a.click(); a.remove();
+  toast(`${linhas.length - 1} check-ins exportados.`);
+};
+
+// ---------- feed de fotos e vídeos ----------
+// Fotos são reduzidas no celular e guardadas no próprio banco (plano gratuito, sem Storage).
+// Vídeos entram por link do YouTube ou do Google Drive.
+async function reduzirFoto(file, maxLado = 1000, alvoBytes = 170000) {
+  const img = await new Promise((ok, erro) => { const i = new Image(); i.onload = () => ok(i); i.onerror = erro; i.src = URL.createObjectURL(file); });
+  const esc_ = Math.min(1, maxLado / Math.max(img.width, img.height));
+  const cv = document.createElement("canvas"); cv.width = Math.round(img.width * esc_); cv.height = Math.round(img.height * esc_);
+  cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+  let q = 0.8, url = cv.toDataURL("image/jpeg", q);
+  while (url.length * 0.75 > alvoBytes && q > 0.35) { q -= 0.1; url = cv.toDataURL("image/jpeg", q); }
+  return url;
+}
+function youtubeId(link) {
+  const m = String(link).match(/(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([\w-]{11})/i);
+  return m ? m[1] : "";
+}
+async function telaFeed() {
+  S.feedLimite = S.feedLimite || 6;
+  const snap = await getDocs(query(collection(db, "posts"), orderBy("criadoEm", "desc"), limit(S.feedLimite + 1)));
+  const posts = snap.docs.slice(0, S.feedLimite).map((d) => ({ id: d.id, ...d.data() }));
+  const curt = await Promise.all(posts.map(async (p) => (await getDocs(collection(db, "posts", p.id, "curtidas"))).docs.map((d) => d.id)));
+  const quando = (t) => { const d = t?.toDate ? t.toDate() : new Date(); return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`; };
+  show(`<div class="page">
+    <h1>Feed</h1>
+    ${isCoord() ? `<details class="card"><summary style="cursor:pointer;font-weight:800">Nova postagem</summary>
+      <form data-form="post" class="stack" style="margin-top:10px">
+        <div class="field"><label for="pt">Texto</label><textarea id="pt" name="texto" maxlength="1500" placeholder="Ex.: Culto de domingo, 10h baby"></textarea></div>
+        <div class="field"><label for="pf">Fotos (até 4)</label><input id="pf" name="fotos" type="file" accept="image/*" multiple></div>
+        <div class="field"><label for="pv2">Link de vídeo (YouTube ou Google Drive, opcional)</label><input id="pv2" name="video" type="url" placeholder="https://youtube.com/…"></div>
+        <p class="small muted">Antes de postar fotos de crianças, confira se a família autorizou o uso de imagem.</p>
+        <p class="erro"></p><button class="btn" type="submit">Publicar</button>
+      </form></details>` : ""}
+    ${posts.map((p, i) => {
+      const yt = youtubeId(p.video);
+      const euCurti = curt[i].includes(S.me.id);
+      return `<div class="card" style="padding:14px">
+        <div class="row between"><div class="stack" style="gap:0"><b>${esc(p.autorNome)}</b><span class="small muted">${quando(p.criadoEm)}</span></div>
+          ${isCoord() ? `<button class="linkbtn small" style="color:var(--erro)" data-act="apagarPost" data-id="${esc(p.id)}">Apagar</button>` : ""}</div>
+        ${p.texto ? `<p style="white-space:pre-line">${esc(p.texto)}</p>` : ""}
+        ${(p.fotos || []).length ? `<div style="display:grid;grid-template-columns:repeat(${p.fotos.length === 1 ? 1 : 2},minmax(0,1fr));gap:4px">${p.fotos.map((f, j) =>
+          `<img src="${esc(f)}" alt="Foto ${j + 1} da postagem" loading="lazy" style="width:100%;${p.fotos.length === 1 ? "" : "aspect-ratio:1/1;"}object-fit:cover;border-radius:10px">`).join("")}</div>` : ""}
+        ${yt ? `<div style="position:relative;padding-top:56.25%;border-radius:12px;overflow:hidden"><iframe src="https://www.youtube-nocookie.com/embed/${yt}" title="Vídeo" style="position:absolute;inset:0;width:100%;height:100%;border:0" allow="encrypted-media; picture-in-picture" allowfullscreen loading="lazy"></iframe></div>`
+          : p.video ? `<a class="btn sec" href="${esc(p.video)}" target="_blank" rel="noopener">Assistir ao vídeo</a>` : ""}
+        <div class="row"><button class="slot" style="min-height:40px;padding:0 12px" aria-pressed="${euCurti}" data-act="curtir" data-id="${esc(p.id)}" data-v="${euCurti ? 1 : 0}" aria-label="Curtir${curt[i].length ? ", " + curt[i].length : ""}">❤️ ${curt[i].length || ""}</button></div>
+      </div>`;
+    }).join("")}
+    ${!posts.length ? '<p class="muted">Nenhuma postagem ainda.</p>' : ""}
+    ${snap.size > S.feedLimite ? '<button class="btn sec" data-act="feedMais">Ver mais</button>' : ""}
+  </div>${nav("feed")}`);
+}
+acoes.feedMais = () => { S.feedLimite += 6; rota(); };
+acoes.curtir = async (d) => {
+  const ref = doc(db, "posts", d.id, "curtidas", S.me.id);
+  if (d.v === "1") await deleteDoc(ref); else await setDoc(ref, { em: serverTimestamp() });
+  rota();
+};
+acoes.apagarPost = async (d) => { if (!confirm("Apagar esta postagem?")) return; await deleteDoc(doc(db, "posts", d.id)); toast("Postagem apagada."); rota(); };
+forms.post = async (v, f) => {
+  const arquivos = [...f.querySelector("#pf").files].slice(0, 4);
+  const video = String(v.video || "").trim();
+  if (video && !/^https:\/\//i.test(video)) throw Object.assign(new Error(), { userMsg: "O link do vídeo precisa começar com https://" });
+  if (!arquivos.length && !video && !String(v.texto || "").trim()) throw Object.assign(new Error(), { userMsg: "Escreva algo, escolha fotos ou coloque um link de vídeo." });
+  toast(arquivos.length ? "Preparando as fotos…" : "Publicando…");
+  const fotos = [];
+  for (const a of arquivos) fotos.push(await reduzirFoto(a, 1000, arquivos.length > 2 ? 150000 : 200000));
+  await addDoc(collection(db, "posts"), { autorEmail: S.me.id, autorNome: S.me.nome, texto: String(v.texto || "").trim(), fotos, video, criadoEm: serverTimestamp() });
+  S.feedLimite = 6; toast("Postagem publicada!"); rota();
+};
+
+// ---------- pedidos de oração ----------
+const REACOES = [["🙏", "Orei por você"], ["❤️", "Carinho"], ["🙌", "Glória a Deus"], ["🤗", "Abraço"]];
+async function telaOracao() {
+  const [pub, meus, todosCoord] = await Promise.all([
+    getDocs(query(collection(db, "oracoes"), where("publico", "==", true))),
+    getDocs(query(collection(db, "oracoes"), where("autorEmail", "==", S.me.id))),
+    isCoord() ? getDocs(collection(db, "oracoes")) : Promise.resolve(null),
+  ]);
+  const mapa = new Map();
+  for (const sn of [pub, meus, todosCoord].filter(Boolean)) sn.docs.forEach((d) => mapa.set(d.id, { id: d.id, ...d.data() }));
+  const limite = Date.now() - 120 * 864e5; // últimos 4 meses
+  const lista = [...mapa.values()].filter((o) => !o.criadoEm?.toMillis || o.criadoEm.toMillis() > limite)
+    .sort((a, b) => (b.criadoEm?.toMillis?.() ?? Date.now()) - (a.criadoEm?.toMillis?.() ?? Date.now()));
+  const extra = await Promise.all(lista.map(async (o) => {
+    const [r, c] = await Promise.all([getDocs(collection(db, "oracoes", o.id, "reacoes")), getDocs(collection(db, "oracoes", o.id, "comentarios"))]);
+    const reacoes = r.docs.map((d) => ({ email: d.id, ...d.data() }));
+    const coments = c.docs.map((d) => ({ id: d.id, ...d.data() })).filter((x) => !x.oculto || isCoord())
+      .sort((a, b) => (a.em?.toMillis?.() ?? 0) - (b.em?.toMillis?.() ?? 0));
+    return { reacoes, coments };
+  }));
+  const quando = (t) => { const d = t?.toDate ? t.toDate() : new Date(); return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+  show(`<div class="page">
+    <h1>Pedidos de oração</h1>
+    <details class="card" ${lista.length ? "" : "open"}><summary style="cursor:pointer;font-weight:800">Fazer um pedido de oração</summary>
+      <form data-form="oracao" class="stack" style="margin-top:10px">
+        <div class="field"><label for="ot">Seu pedido</label><textarea id="ot" name="texto" required maxlength="1000"></textarea></div>
+        <fieldset class="field" style="border:none;padding:0;margin:0"><legend style="font-size:14px;font-weight:700;margin-bottom:4px">Quem pode ver</legend>
+          <label class="row" style="font-weight:600;min-height:44px;gap:10px"><input type="radio" name="visibilidade" value="todos" checked style="width:22px;height:22px"> Todos os voluntários</label>
+          <label class="row" style="font-weight:600;min-height:44px;gap:10px"><input type="radio" name="visibilidade" value="coordenacao" style="width:22px;height:22px"> Só a coordenação</label></fieldset>
+        <p class="erro"></p><button class="btn" type="submit">Publicar pedido</button>
+      </form></details>
+    ${lista.map((o, i) => {
+      const { reacoes, coments } = extra[i];
+      const minha = reacoes.find((r) => r.email === S.me.id)?.emoji;
+      const meu = o.autorEmail === S.me.id;
+      return `<div class="card" ${o.oculto ? 'style="opacity:.6"' : ""}>
+        <div class="row between"><div class="stack" style="gap:0"><b>${esc(o.autorNome)}</b><span class="small muted">${quando(o.criadoEm)}</span></div>
+          <div class="row" style="gap:4px">${o.visibilidade === "coordenacao" ? '<span class="pill azul">Só coordenação</span>' : ""}${o.respondida ? '<span class="pill verde">Oração respondida</span>' : ""}${o.oculto ? '<span class="pill">Oculto</span>' : ""}</div></div>
+        <p style="white-space:pre-line">${esc(o.texto)}</p>
+        <div class="row" style="flex-wrap:wrap;gap:6px">${REACOES.map(([e, l]) => {
+          const n = reacoes.filter((r) => r.emoji === e).length;
+          return `<button class="slot" style="min-height:40px;padding:0 10px;font-size:15px" aria-pressed="${minha === e}" aria-label="${l}${n ? ", " + n : ""}" title="${l}" data-act="reagir" data-id="${esc(o.id)}" data-e="${e}" data-minha="${minha === e ? 1 : 0}">${e}${n ? " " + n : ""}</button>`;
+        }).join("")}</div>
+        <details><summary class="small" style="cursor:pointer;font-weight:700">Comentários (${coments.length})</summary>
+          <div class="stack" style="gap:6px;margin-top:6px">${coments.map((c) => `<div style="background:var(--fundo);border-radius:10px;padding:8px 10px${c.oculto ? ";opacity:.6" : ""}"><b class="small">${esc(c.autorNome)}</b>
+            <p class="small" style="white-space:pre-line">${esc(c.texto)}</p>
+            ${c.autorEmail === S.me.id || isCoord() ? `<button class="linkbtn small" style="padding:0;min-height:28px;color:var(--erro)" data-act="apagarComent" data-o="${esc(o.id)}" data-id="${esc(c.id)}">Apagar</button>` : ""}</div>`).join("")}
+            <form data-form="comentario" data-id="${esc(o.id)}" class="row" style="align-items:flex-end"><div class="field" style="flex:1"><label for="c_${esc(o.id)}" class="small">Escreva um comentário</label><input id="c_${esc(o.id)}" name="texto" required maxlength="500"></div><button class="btn small" type="submit">Enviar</button></form>
+          </div></details>
+        <div class="row" style="flex-wrap:wrap;gap:4px 14px">
+          ${meu ? `<button class="linkbtn small" data-act="respondida" data-id="${esc(o.id)}" data-v="${o.respondida ? 0 : 1}">${o.respondida ? "Desmarcar respondida" : "Marcar como respondida"}</button>` : ""}
+          ${isCoord() && !meu ? `<button class="linkbtn small" data-act="ocultarOracao" data-id="${esc(o.id)}" data-v="${o.oculto ? 0 : 1}" data-vis="${esc(o.visibilidade)}">${o.oculto ? "Mostrar de novo" : "Ocultar"}</button>` : ""}
+          ${meu || isCoord() ? `<button class="linkbtn small" style="color:var(--erro)" data-act="apagarOracao" data-id="${esc(o.id)}">Apagar</button>` : ""}
+        </div>
+      </div>`;
+    }).join("")}
+    ${!lista.length ? '<p class="muted">Nenhum pedido ainda. Seja o primeiro a compartilhar.</p>' : ""}
+  </div>${nav("oracao")}`);
+}
+forms.oracao = async (v) => {
+  const vis = v.visibilidade === "coordenacao" ? "coordenacao" : "todos";
+  await addDoc(collection(db, "oracoes"), { autorEmail: S.me.id, autorNome: S.me.nome, texto: v.texto.trim(), visibilidade: vis, publico: vis === "todos", oculto: false, respondida: false, criadoEm: serverTimestamp() });
+  toast("Pedido publicado. Estamos orando com você!"); rota();
+};
+acoes.reagir = async (d) => {
+  const ref = doc(db, "oracoes", d.id, "reacoes", S.me.id);
+  if (d.minha === "1") await deleteDoc(ref); else await setDoc(ref, { emoji: d.e, nome: S.me.nome });
+  rota();
+};
+forms.comentario = async (v, f) => {
+  await addDoc(collection(db, "oracoes", f.dataset.id, "comentarios"), { autorEmail: S.me.id, autorNome: S.me.nome, texto: v.texto.trim(), em: serverTimestamp() });
+  rota();
+};
+acoes.apagarComent = async (d) => { if (!confirm("Apagar este comentário?")) return; await deleteDoc(doc(db, "oracoes", d.o, "comentarios", d.id)); rota(); };
+acoes.respondida = async (d) => { await updateDoc(doc(db, "oracoes", d.id), { respondida: d.v === "1" }); rota(); };
+acoes.ocultarOracao = async (d) => {
+  const oculto = d.v === "1";
+  await updateDoc(doc(db, "oracoes", d.id), { oculto, publico: !oculto && d.vis === "todos" }); rota();
+};
+acoes.apagarOracao = async (d) => { if (!confirm("Apagar este pedido de oração?")) return; await deleteDoc(doc(db, "oracoes", d.id)); toast("Pedido apagado."); rota(); };
+
+// ---------- apresentação das coordenações ----------
+async function telaCoordenacoes() {
+  const snap = await getDocs(collection(db, "coordenacoes"));
+  const lista = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.ordem ?? 99) - (b.ordem ?? 99) || String(a.nome).localeCompare(String(b.nome), "pt-BR"));
+  const ed = S.editCoord; // id em edição, "novo" ou undefined
+  const form = (c = {}) => `<form data-form="coordenacao" data-id="${esc(c.id || "")}" class="stack card azul">
+    <div class="field"><label for="cn">Nome da coordenação</label><input id="cn" name="nome" required maxlength="80" value="${esc(c.nome)}" placeholder="Ex.: Berçário"></div>
+    <div class="field"><label for="cl">Quem lidera</label><input id="cl" name="lider" maxlength="120" value="${esc(c.lider)}"></div>
+    <div class="field"><label for="cd2">Sobre a coordenação</label><textarea id="cd2" name="descricao" maxlength="1000">${esc(c.descricao)}</textarea></div>
+    <div class="grid2"><div class="field"><label for="cw">WhatsApp para contato</label><input id="cw" name="whatsapp" type="tel" inputmode="numeric" data-mask="tel" value="${esc(c.whatsapp)}" placeholder="(11) 98888-7777"></div>
+    <div class="field"><label for="co">Ordem na lista</label><input id="co" name="ordem" type="number" min="1" max="99" value="${esc(c.ordem ?? lista.length + 1)}"></div></div>
+    <div class="field"><label for="cf">Link de uma foto (opcional)</label><input id="cf" name="foto" type="url" value="${esc(c.foto)}" placeholder="https://…"></div>
+    <p class="erro"></p>
+    <div class="row"><button class="btn small" type="submit">Salvar</button><button type="button" class="btn small sec" data-act="editCoord" data-id="">Cancelar</button>
+    ${c.id ? `<button type="button" class="btn small perigo" data-act="apagarCoord" data-id="${esc(c.id)}">Apagar</button>` : ""}</div>
+  </form>`;
+  show(`<div class="page">
+    <a href="#${S.me.status === "pendente" ? "trilha" : "inicio"}" class="small">← Voltar</a>
+    <h1>Nossas coordenações</h1>
+    <p class="muted">Conheça quem cuida de cada área do CN Kids.</p>
+    ${lista.map((c) => ed === c.id ? form(c) : `<div class="card">
+      ${c.foto ? `<img src="${esc(c.foto)}" alt="" style="width:100%;max-height:200px;object-fit:cover;border-radius:12px" referrerpolicy="no-referrer" onerror="this.remove()">` : ""}
+      <h2>${esc(c.nome)}</h2>
+      ${c.lider ? `<p class="small"><b>Liderança:</b> ${esc(c.lider)}</p>` : ""}
+      ${c.descricao ? `<p class="small" style="white-space:pre-line">${esc(c.descricao)}</p>` : ""}
+      <div class="row" style="flex-wrap:wrap">
+        ${c.whatsapp ? `<a class="btn small sec" href="https://wa.me/55${esc(soDigitos(c.whatsapp))}" target="_blank" rel="noopener">Falar no WhatsApp</a>` : ""}
+        ${isCoord() ? `<button class="btn small sec" data-act="editCoord" data-id="${esc(c.id)}">Editar</button>` : ""}
+      </div></div>`).join("")}
+    ${!lista.length ? '<p class="muted">As coordenações ainda não foram cadastradas.</p>' : ""}
+    ${isCoord() ? (ed === "novo" ? form() : '<button class="btn sec" data-act="editCoord" data-id="novo">+ Adicionar coordenação</button>') : ""}
+  </div>${S.me.status === "pendente" ? "" : nav("inicio")}`);
+}
+acoes.editCoord = (d) => { S.editCoord = d.id || undefined; rota(); };
+acoes.apagarCoord = async (d) => { if (!confirm("Apagar esta coordenação da lista?")) return; await deleteDoc(doc(db, "coordenacoes", d.id)); S.editCoord = undefined; rota(); };
+forms.coordenacao = async (v, f) => {
+  const foto = String(v.foto || "").trim();
+  if (foto && !/^https:\/\//i.test(foto)) throw Object.assign(new Error(), { userMsg: "O link da foto precisa começar com https://" });
+  const dados = { nome: v.nome.trim(), lider: (v.lider || "").trim(), descricao: (v.descricao || "").trim(), whatsapp: mascaraTel(v.whatsapp), ordem: +v.ordem || 99, foto };
+  if (f.dataset.id) await setDoc(doc(db, "coordenacoes", f.dataset.id), dados); else await addDoc(collection(db, "coordenacoes"), dados);
+  S.editCoord = undefined; toast("Coordenação salva."); rota();
+};
 
 // ---------- material do mês e biblioteca ----------
 const NOMES_MES = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
@@ -636,22 +921,21 @@ async function telaEventos() {
   const pres = await Promise.all(evs.map(async (e) => {
     if (!e.comPresenca) return null;
     const s = await getDocs(collection(db, "eventos", e.id, "presencas"));
-    return { total: s.size, vou: s.docs.some((d) => d.id === email), nomes: s.docs.map((d) => d.data().nome) };
+    const p = { total: s.size, vou: s.docs.some((d) => d.id === email), nomes: s.docs.map((d) => d.data().nome), respostas: {}, minhas: {} };
+    if (e.perguntas?.length) {
+      try {
+        if (isCoord()) (await getDocs(collection(db, "eventos", e.id, "respostas"))).docs.forEach((d) => { p.respostas[d.id] = d.data(); });
+        else if (p.vou) { const r = await getDoc(doc(db, "eventos", e.id, "respostas", email)); if (r.exists()) p.respostas[email] = r.data(); }
+      } catch (x) { console.error(x); }
+      p.minhas = p.respostas[email]?.respostas || {};
+    }
+    return p;
   }));
+  S.eventosCache = Object.fromEntries(evs.map((e, i) => [e.id, { e, p: pres[i] }]));
   show(`<div class="page">
     <h1>Eventos</h1>
     <div class="tabs"><button data-act="aba" data-a="cnkids" aria-pressed="${aba === "cnkids"}">CN Kids</button><button data-act="aba" data-a="igreja" aria-pressed="${aba === "igreja"}">Igreja</button></div>
-    ${evs.length ? evs.map((e, i) => {
-      const p = pres[i];
-      return `<div class="card">
-        <div class="row" style="gap:14px">${dataBox(e.inicio)}<div class="stack" style="gap:2px"><b>${esc(e.titulo)}</b><span class="small muted">${esc(fmtQuando(e.inicio))}${e.local ? " · " + esc(e.local) : ""}</span></div></div>
-        ${e.descricao ? `<p class="small" style="white-space:pre-line">${esc(e.descricao)}</p>` : ""}
-        ${p ? `<div class="row between"><span class="small muted">${p.total} confirmado${p.total === 1 ? "" : "s"}</span>
-          <button class="btn small ${p.vou ? "sec" : ""}" data-act="presenca" data-id="${esc(e.id)}" data-vou="${p.vou ? 1 : 0}">${p.vou ? "Presença confirmada" : "Confirmar presença"}</button></div>
-          ${isCoord() && p.total ? `<details><summary class="small" style="cursor:pointer;font-weight:700">Ver confirmados</summary><p class="small">${esc(p.nomes.join(", "))}</p></details>` : ""}` : ""}
-        ${isCoord() ? `<button class="linkbtn small" style="align-self:flex-start;color:var(--erro)" data-act="apagarEvento" data-id="${esc(e.id)}">Apagar evento</button>` : ""}
-      </div>`;
-    }).join("") : '<p class="muted">Nenhum evento marcado.</p>'}
+    ${evs.length ? evs.map((e, i) => cardEvento(e, pres[i])).join("") : '<p class="muted">Nenhum evento marcado.</p>'}
     ${isCoord() ? `<details class="card"><summary style="cursor:pointer;font-weight:800">Novo evento</summary>
       <form data-form="evento" class="stack" style="margin-top:10px">
         <div class="field"><label for="et">Título</label><input id="et" name="titulo" required></div>
@@ -660,19 +944,90 @@ async function telaEventos() {
         <div class="field"><label for="ed">Descrição</label><textarea id="ed" name="descricao"></textarea></div>
         <div class="field"><label for="ety">Calendário</label><select id="ety" name="tipo"><option value="cnkids" ${aba === "cnkids" ? "selected" : ""}>CN Kids</option><option value="igreja" ${aba === "igreja" ? "selected" : ""}>Igreja</option></select></div>
         <label class="row" style="font-weight:600"><input type="checkbox" name="comPresenca" checked style="width:auto"> Voluntários confirmam presença</label>
+        <div class="field"><label for="eq">Perguntas da inscrição (opcional, uma por linha)</label>
+          <textarea id="eq" name="perguntas" style="min-height:110px" placeholder="*Tamanho da camiseta | P; M; G; GG&#10;Tem alguma restrição alimentar?&#10;Vai levar acompanhante? | Sim; Não"></textarea>
+          <span class="small muted">Comece com * para obrigatória. Para opções, use | e separe com ; (ex.: Vai de carro? | Sim; Não).</span></div>
         <p class="erro"></p><button class="btn" type="submit">Publicar evento</button>
       </form></details>` : ""}
   </div>${nav("eventos")}`);
 }
-acoes.aba = (d) => { S.eventosAba = d.a; rota(); };
+function cardEvento(e, p) {
+  const perg = e.perguntas || [];
+  const abrindo = S.inscrevendo === e.id;
+  let acao = "";
+  if (p) {
+    acao = `<div class="row between"><span class="small muted">${p.total} confirmado${p.total === 1 ? "" : "s"}</span>
+      ${p.vou ? `<button class="btn small sec" data-act="presenca" data-id="${esc(e.id)}" data-vou="1">Presença confirmada</button>`
+        : perg.length ? (abrindo ? "" : `<button class="btn small" data-act="abrirInscricao" data-id="${esc(e.id)}">Inscrever-se</button>`)
+        : `<button class="btn small" data-act="presenca" data-id="${esc(e.id)}" data-vou="0">Confirmar presença</button>`}</div>
+      ${p.vou && perg.length && !abrindo ? `<button class="linkbtn small" style="align-self:flex-start;padding:4px 0" data-act="abrirInscricao" data-id="${esc(e.id)}">Ver ou editar minhas respostas</button>` : ""}
+      ${abrindo ? formInscricao(e, p.minhas) : ""}
+      ${isCoord() && p.total ? `<details><summary class="small" style="cursor:pointer;font-weight:700">Ver inscritos (${p.total})</summary>
+        ${perg.length ? `<div class="table-wrap" style="margin-top:8px"><table><tr><th>Nome</th>${perg.map((q) => `<th>${esc(q.texto)}</th>`).join("")}</tr>
+          ${Object.entries(p.respostas).map(([em, r]) => `<tr><td>${esc(r.nome || em)}</td>${perg.map((q) => `<td>${esc(r.respostas?.[q.id] || "")}</td>`).join("")}</tr>`).join("")}</table></div>
+          <button class="btn small sec" style="margin-top:8px" data-act="csvEvento" data-id="${esc(e.id)}">Baixar planilha</button>`
+        : `<p class="small">${esc(p.nomes.join(", "))}</p>`}</details>` : ""}`;
+  }
+  return `<div class="card">
+    <div class="row" style="gap:14px">${dataBox(e.inicio)}<div class="stack" style="gap:2px"><b>${esc(e.titulo)}</b><span class="small muted">${esc(fmtQuando(e.inicio))}${e.local ? " · " + esc(e.local) : ""}</span></div></div>
+    ${e.descricao ? `<p class="small" style="white-space:pre-line">${esc(e.descricao)}</p>` : ""}
+    ${acao}
+    ${isCoord() ? `<button class="linkbtn small" style="align-self:flex-start;color:var(--erro)" data-act="apagarEvento" data-id="${esc(e.id)}">Apagar evento</button>` : ""}
+  </div>`;
+}
+function formInscricao(e, minhas) {
+  return `<form data-form="inscricao" data-id="${esc(e.id)}" class="stack card azul" style="gap:12px">
+    <b>Inscrição</b>
+    ${e.perguntas.map((q, i) => q.opcoes?.length
+      ? `<fieldset class="field" style="border:none;padding:0;margin:0"><legend style="font-size:14px;font-weight:700;margin-bottom:4px">${esc(q.texto)}${q.obrigatoria ? " *" : ""}</legend>
+          <div class="row" style="flex-wrap:wrap;gap:4px 16px">${q.opcoes.map((o) => `<label class="row" style="font-weight:600;min-height:44px;gap:8px"><input type="radio" name="q_${esc(q.id)}" value="${esc(o)}" ${q.obrigatoria ? "required" : ""} ${minhas[q.id] === o ? "checked" : ""} style="width:22px;height:22px"> ${esc(o)}</label>`).join("")}</div></fieldset>`
+      : `<div class="field"><label for="q${i}">${esc(q.texto)}${q.obrigatoria ? " *" : ""}</label><input id="q${i}" name="q_${esc(q.id)}" maxlength="300" ${q.obrigatoria ? "required" : ""} value="${esc(minhas[q.id])}"></div>`).join("")}
+    <p class="erro"></p>
+    <div class="row"><button class="btn small" type="submit">Confirmar inscrição</button><button type="button" class="btn small sec" data-act="fecharInscricao">Cancelar</button></div>
+  </form>`;
+}
+function lerPerguntas(txt) {
+  return String(txt || "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 15).map((l, i) => {
+    const obrigatoria = l.startsWith("*"); if (obrigatoria) l = l.slice(1).trim();
+    const [texto, ops] = l.split("|");
+    const opcoes = ops ? ops.split(";").map((o) => o.trim()).filter(Boolean) : [];
+    return { id: "p" + (i + 1), texto: texto.trim(), obrigatoria, opcoes };
+  }).filter((q) => q.texto);
+}
+acoes.aba = (d) => { S.eventosAba = d.a; S.inscrevendo = null; rota(); };
+acoes.abrirInscricao = (d) => { S.inscrevendo = d.id; rota(); };
+acoes.fecharInscricao = () => { S.inscrevendo = null; rota(); };
 acoes.presenca = async (d) => {
   const ref = doc(db, "eventos", d.id, "presencas", S.me.id);
-  if (d.vou === "1") await deleteDoc(ref); else await setDoc(ref, { nome: S.me.nome, em: serverTimestamp() });
+  if (d.vou === "1") {
+    if (!confirm("Cancelar sua presença neste evento?")) return;
+    await deleteDoc(ref);
+    await deleteDoc(doc(db, "eventos", d.id, "respostas", S.me.id)).catch(() => {});
+  } else await setDoc(ref, { nome: S.me.nome, em: serverTimestamp() });
   rota();
+};
+forms.inscricao = async (v, f) => {
+  const id = f.dataset.id;
+  const e = S.eventosCache[id].e;
+  const respostas = {};
+  for (const q of e.perguntas) respostas[q.id] = String(v["q_" + q.id] || "").trim();
+  const b = writeBatch(db);
+  b.set(doc(db, "eventos", id, "presencas", S.me.id), { nome: S.me.nome, em: serverTimestamp() });
+  b.set(doc(db, "eventos", id, "respostas", S.me.id), { nome: S.me.nome, respostas, em: serverTimestamp() });
+  await b.commit();
+  S.inscrevendo = null; toast("Inscrição confirmada!"); rota();
+};
+acoes.csvEvento = (d) => {
+  const { e, p } = S.eventosCache[d.id];
+  const linhas = [["Nome", "E-mail", ...e.perguntas.map((q) => q.texto)],
+    ...Object.entries(p.respostas).map(([em, r]) => [r.nome, em, ...e.perguntas.map((q) => r.respostas?.[q.id] || "")])];
+  const csv = "﻿" + linhas.map((l) => l.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(";")).join("\r\n");
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `inscricoes-${slug(e.titulo)}.csv`; document.body.appendChild(a); a.click(); a.remove();
 };
 acoes.apagarEvento = async (d) => { if (!confirm("Apagar este evento?")) return; await deleteDoc(doc(db, "eventos", d.id)); toast("Evento apagado."); rota(); };
 forms.evento = async (v) => {
-  await addDoc(collection(db, "eventos"), { titulo: v.titulo.trim(), inicio: v.inicio, local: (v.local || "").trim(), descricao: (v.descricao || "").trim(), tipo: v.tipo, comPresenca: !!v.comPresenca, criadoPor: S.me.id });
+  await addDoc(collection(db, "eventos"), { titulo: v.titulo.trim(), inicio: v.inicio, local: (v.local || "").trim(), descricao: (v.descricao || "").trim(), tipo: v.tipo, comPresenca: !!v.comPresenca, perguntas: v.comPresenca ? lerPerguntas(v.perguntas) : [], criadoPor: S.me.id });
   S.eventosAba = v.tipo; toast("Evento publicado."); rota();
 };
 
@@ -684,6 +1039,7 @@ function telaTrilha() {
   show(`<div class="page">
     ${S.me.status === "pendente" ? '<a href="#inicio" class="small">← Voltar</a>' : ""}
     <h1>Trilha de onboarding</h1>
+    <a href="#coordenacoes" class="small">Conheça as coordenações do CN Kids →</a>
     <p class="muted">${TRILHA().length} passos para você chegar pronto ao seu primeiro dia de serviço.</p>
     <div class="row"><div class="progress" style="background:var(--linha)"><div style="width:${Math.round((n / Math.max(1, TRILHA().length)) * 100)}%"></div></div><b style="color:var(--verde-texto)">${n} de ${TRILHA().length}</b></div>
     ${TRILHA().map((t, i) => {
@@ -709,6 +1065,7 @@ acoes.etapa = async (d) => {
 function telaPerfil() {
   show(`<div class="page">
     <h1>Meu perfil</h1>
+    <div class="row" style="flex-wrap:wrap"><a class="btn small sec" href="#trilha">Minha trilha de onboarding</a><a class="btn small sec" href="#biblioteca">Biblioteca</a><a class="btn small sec" href="#coordenacoes">Coordenações</a></div>
     <span class="pill azul">${esc(PERFIS[S.me.perfil] || S.me.perfil)}</span>
     <p class="small muted">${esc(S.me.id)}</p>
     <form data-form="perfil" class="stack">${camposDados(S.me)}<p class="erro"></p><button class="btn" type="submit">Salvar</button></form>
@@ -767,6 +1124,8 @@ async function telaCoord() {
           </div></div>`;
       }).join("") : '<p class="small muted">Nenhum nesta semana.</p>'}
     </div>
+
+    <a class="btn sec" href="#coord-checkins">Check-ins de presença</a>
 
     <div class="card"><h2>Horários de entrevista</h2>
       ${hor.length ? hor.map((h) => `<div class="person"><div class="info"><b>${esc(h.label)}</b><span class="small muted">${h.reservadoPor ? "Reservado: " + esc(h.reservadoNome || h.reservadoPor) : "Livre"}</span></div>

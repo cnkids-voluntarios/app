@@ -1,5 +1,5 @@
 // Service worker simples: guarda os arquivos do app para abrir mais rápido.
-const CACHE = "cnkids-v8";
+const CACHE = "cnkids-v11";
 const FILES = ["./", "index.html", "styles.css", "app.js", "config.js", "firebase-config.js", "logo.png", "icon-192.png"];
 self.addEventListener("install", (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES))));
 self.addEventListener("activate", (e) => e.waitUntil(
