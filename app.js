@@ -9,8 +9,8 @@ import {
   getFirestore, connectFirestoreEmulator, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc, collection,
   query, where, orderBy, limit, writeBatch, runTransaction, serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
-import { firebaseConfig } from "./firebase-config.js?v=4";
-import { CULTOS, TRILHA, PERFIS } from "./config.js?v=4";
+import { firebaseConfig } from "./firebase-config.js?v=5";
+import { CULTOS, TRILHA, PERFIS } from "./config.js?v=5";
 
 const fb = initializeApp(firebaseConfig);
 const auth = getAuth(fb);
@@ -723,18 +723,33 @@ forms.importar = async (v) => {
       ops.push(["new", email, { ...dados, email, perfil: "voluntario", status: "ativo", origem: "planilha", trilha: [], entrevista: null, dadosConfirmados: false, criadoEm: serverTimestamp() }]); novos++;
     }
   }
-  for (let i = 0; i < ops.length; i += 200) {
+  // A própria linha de quem está importando não pode mudar "cadastroForms" (regra de segurança).
+  for (const op of ops) if (op[0] === "upd" && op[1] === S.me.id) delete op[2].cadastroForms;
+  const aplicar = (b, [tipo, email, d]) => {
+    if (tipo === "new") b.set(doc(db, "voluntarios", email), d); else b.update(doc(db, "voluntarios", email), d);
+    const md = mmdd(d.nascimento);
+    if (md) b.set(doc(db, "aniversarios", email), { nome: d.nome, mmdd: md });
+  };
+  const falhas = [];
+  for (let i = 0; i < ops.length; i += 100) {
+    const lote = ops.slice(i, i + 100);
     const b = writeBatch(db);
-    for (const [tipo, email, d] of ops.slice(i, i + 200)) {
-      if (tipo === "new") b.set(doc(db, "voluntarios", email), d); else b.update(doc(db, "voluntarios", email), d);
-      const md = mmdd(d.nascimento);
-      if (md) b.set(doc(db, "aniversarios", email), { nome: d.nome, mmdd: md });
+    lote.forEach((op) => aplicar(b, op));
+    try { await b.commit(); }
+    catch (e) {
+      // Se o lote falhar, tenta uma pessoa por vez para salvar o máximo possível.
+      console.error(e);
+      for (const op of lote) {
+        const b1 = writeBatch(db); aplicar(b1, op);
+        try { await b1.commit(); } catch (e1) { console.error(op[1], e1); falhas.push(op[1]); }
+      }
     }
-    await b.commit();
   }
+  if (falhas.length) { novos -= ops.filter((o) => o[0] === "new" && falhas.includes(o[1])).length; atualizados -= ops.filter((o) => o[0] === "upd" && falhas.includes(o[1])).length; }
   S.importHeader = null; S.importRows = null;
   show(`<div class="page"><h1>Importação concluída</h1>
-    <div class="card"><p><b>${novos}</b> voluntários novos</p><p><b>${atualizados}</b> atualizados</p><p><b>${pulados}</b> já existiam ou repetidos (pulados)</p><p><b>${invalidos}</b> linhas sem e-mail válido</p></div>
+    <div class="card"><p><b>${novos}</b> voluntários novos</p><p><b>${atualizados}</b> atualizados</p><p><b>${pulados}</b> já existiam ou repetidos (pulados)</p><p><b>${invalidos}</b> linhas sem e-mail válido</p>
+      ${falhas.length ? `<p class="erro">${falhas.length} não puderam ser gravados: ${esc(falhas.join(", "))}</p>` : ""}</div>
     <p class="small">Agora avise nos grupos de WhatsApp: cada voluntário entra com o mesmo e-mail do formulário, pelo Google ou criando uma senha.</p>
     <a class="btn" href="#coord-pessoas">Ver voluntários</a></div>${nav("coord")}`);
 };
