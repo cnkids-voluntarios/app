@@ -1,0 +1,652 @@
+// CN Kids · Voluntários — webapp (HTML + JS puro, sem etapa de build)
+import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
+import {
+  getAuth, connectAuthEmulator, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut,
+  signInWithEmailAndPassword, createUserWithEmailAndPassword, sendEmailVerification,
+  sendPasswordResetEmail,
+} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
+import {
+  getFirestore, connectFirestoreEmulator, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc, collection,
+  query, where, orderBy, limit, writeBatch, runTransaction, serverTimestamp,
+} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
+import { firebaseConfig } from "./firebase-config.js";
+import { COORDENACOES, TRILHA, PERFIS } from "./config.js";
+
+const fb = initializeApp(firebaseConfig);
+const auth = getAuth(fb);
+const db = getFirestore(fb);
+// Só para testes no computador: abra http://localhost:PORTA/?emu para usar o banco de teste local.
+if (["localhost", "127.0.0.1"].includes(location.hostname) && new URLSearchParams(location.search).has("emu")) {
+  connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
+  connectFirestoreEmulator(db, "127.0.0.1", 8080);
+}
+
+const RANK = { voluntario: 0, coordenador: 1, admin: 2, superadmin: 3 };
+const MESES = ["JAN", "FEV", "MAR", "ABR", "MAI", "JUN", "JUL", "AGO", "SET", "OUT", "NOV", "DEZ"];
+const DIAS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
+
+const S = { user: null, me: null, loginModo: "entrar", eventosAba: "cnkids", importRows: null, importHeader: null };
+const $app = document.getElementById("app");
+
+// ---------- utilidades ----------
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const emailId = (e) => String(e || "").trim().toLowerCase();
+const rank = () => RANK[S.me?.perfil] ?? 0;
+const isCoord = () => rank() >= 1;
+const isAdmin = () => rank() >= 2;
+const pad = (n) => String(n).padStart(2, "0");
+const hojeISO = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const mmdd = (iso) => (iso && /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso.slice(5) : "");
+const proximosMmdd = (n) => { const out = []; const d = new Date(); for (let i = 0; i < n; i++) { const x = new Date(d); x.setDate(d.getDate() + i); out.push(`${pad(x.getMonth() + 1)}-${pad(x.getDate())}`); } return out; };
+const primeiroNome = (n) => (String(n || "").trim().split(/\s+/)[0] || "").replace(/[,;.]+$/, "");
+const soDigitos = (s) => String(s || "").replace(/\D/g, "");
+function fmtQuando(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d)) return iso;
+  return `${DIAS[d.getDay()]} ${pad(d.getDate())}/${pad(d.getMonth() + 1)} · ${d.getHours()}h${d.getMinutes() ? pad(d.getMinutes()) : ""}`;
+}
+function fmtData(iso) { if (!iso) return ""; const [y, m, d] = iso.split("-"); return `${d}/${m}/${y}`; }
+function toast(msg) { const t = document.getElementById("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), 3200); }
+function erroMsg(e) {
+  const c = e?.code || "";
+  const m = {
+    "auth/invalid-credential": "E-mail ou senha incorretos.",
+    "auth/wrong-password": "E-mail ou senha incorretos.",
+    "auth/user-not-found": "Não encontramos esse e-mail. Crie sua senha primeiro.",
+    "auth/email-already-in-use": "Esse e-mail já tem senha. Use \"Entrar\".",
+    "auth/weak-password": "A senha precisa ter pelo menos 6 caracteres.",
+    "auth/invalid-email": "E-mail inválido.",
+    "auth/popup-closed-by-user": "Login cancelado.",
+    "auth/too-many-requests": "Muitas tentativas. Espere alguns minutos.",
+    "permission-denied": "Você não tem permissão para isso.",
+  };
+  console.error(e);
+  if (e?.userMsg) return e.userMsg;
+  return m[c] || "Algo deu errado. Tente de novo.";
+}
+const icon = {
+  casa: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10l9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
+  cal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>',
+  livro: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>',
+  pessoa: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>',
+  painel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>',
+  check: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>',
+  google: '<svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>',
+};
+
+function nav(atual) {
+  const itens = [["inicio", "Início", icon.casa], ["eventos", "Eventos", icon.cal], ["trilha", "Trilha", icon.livro], ["perfil", "Perfil", icon.pessoa]];
+  if (isCoord()) itens.push(["coord", "Coordenação", icon.painel]);
+  return `<nav class="nav" aria-label="Menu"><div class="inner">${itens.map(([r, l, i]) =>
+    `<a href="#${r}" ${atual === r ? 'aria-current="page"' : ""}>${i}${l}</a>`).join("")}</div></nav>`;
+}
+function show(html) { $app.innerHTML = html; window.scrollTo(0, 0); }
+function carregando() { show(`<div class="center-screen"><img src="logo.png" alt="CN Kids" class="logo-big"><p class="muted">Carregando…</p></div>`); }
+
+// ---------- ações (cliques e formulários) ----------
+const acoes = {};
+const forms = {};
+document.addEventListener("click", async (ev) => {
+  const el = ev.target.closest("[data-act]");
+  if (!el) return;
+  const fn = acoes[el.dataset.act];
+  if (!fn) return;
+  ev.preventDefault();
+  if (el.disabled) return;
+  el.disabled = true;
+  try { await fn(el.dataset, el); } catch (e) { toast(erroMsg(e)); } finally { if (document.contains(el)) el.disabled = false; }
+});
+document.addEventListener("submit", async (ev) => {
+  const f = ev.target;
+  const fn = forms[f.dataset.form];
+  if (!fn) return;
+  ev.preventDefault();
+  const btn = f.querySelector('[type="submit"]');
+  if (btn) btn.disabled = true;
+  const box = f.querySelector(".erro");
+  if (box) box.textContent = "";
+  try { await fn(Object.fromEntries(new FormData(f)), f); }
+  catch (e) { if (box) box.textContent = erroMsg(e); else toast(erroMsg(e)); }
+  finally { if (btn && document.contains(btn)) btn.disabled = false; }
+});
+document.addEventListener("change", (ev) => { if (ev.target.id === "csv") lerCsv(ev.target.files[0]); });
+window.addEventListener("hashchange", () => rota());
+
+// ---------- login ----------
+function telaLogin() {
+  const m = S.loginModo;
+  const titulo = m === "criar" ? "Criar senha" : m === "esqueci" ? "Recuperar senha" : "Entrar";
+  show(`<div class="center-screen" style="justify-content:flex-start;padding-top:48px">
+    <img src="logo.png" alt="CN Kids" class="logo-big">
+    <h1>Voluntários</h1>
+    <p class="muted">Entre com o mesmo e-mail que você usou no cadastro do ministério.</p>
+    <button class="btn sec full" data-act="google" style="max-width:380px">${icon.google}Entrar com Google</button>
+    <div class="row" style="width:100%;max-width:380px"><hr><span class="muted small">ou</span><hr></div>
+    <form data-form="login" class="stack" style="width:100%;max-width:380px;text-align:left">
+      <h2>${titulo}</h2>
+      <div class="field"><label for="le">E-mail</label><input id="le" name="email" type="email" autocomplete="email" required></div>
+      ${m !== "esqueci" ? `<div class="field"><label for="ls">Senha</label><input id="ls" name="senha" type="password" minlength="6" autocomplete="${m === "criar" ? "new-password" : "current-password"}" required></div>` : ""}
+      <p class="erro"></p>
+      <button class="btn full" type="submit">${m === "criar" ? "Criar senha e entrar" : m === "esqueci" ? "Enviar link por e-mail" : "Entrar"}</button>
+    </form>
+    <div class="stack" style="gap:0">
+      ${m !== "entrar" ? '<button class="linkbtn" data-act="modo" data-m="entrar">Já tenho senha</button>' : ""}
+      ${m !== "criar" ? '<button class="linkbtn" data-act="modo" data-m="criar">Primeiro acesso: criar senha</button>' : ""}
+      ${m !== "esqueci" ? '<button class="linkbtn" data-act="modo" data-m="esqueci">Esqueci minha senha</button>' : ""}
+    </div>
+  </div>`);
+}
+acoes.modo = (d) => { S.loginModo = d.m; telaLogin(); };
+acoes.google = async () => { await signInWithPopup(auth, new GoogleAuthProvider()); };
+forms.login = async (v) => {
+  const email = emailId(v.email);
+  if (S.loginModo === "esqueci") { await sendPasswordResetEmail(auth, email); toast("Enviamos um link para seu e-mail."); S.loginModo = "entrar"; telaLogin(); return; }
+  if (S.loginModo === "criar") { const c = await createUserWithEmailAndPassword(auth, email, v.senha); await sendEmailVerification(c.user); return; }
+  await signInWithEmailAndPassword(auth, email, v.senha);
+};
+function telaVerificar() {
+  show(`<div class="center-screen">
+    <img src="logo.png" alt="CN Kids" class="logo-big">
+    <h1>Confirme seu e-mail</h1>
+    <p>Enviamos um link para <b>${esc(S.user.email)}</b>. Abra o e-mail (veja também o spam), clique no link e depois volte aqui.</p>
+    <button class="btn" data-act="jaConfirmei">Já confirmei</button>
+    <button class="linkbtn" data-act="reenviar">Reenviar e-mail</button>
+    <button class="linkbtn" data-act="sair">Usar outro e-mail</button>
+  </div>`);
+}
+acoes.jaConfirmei = async () => { await S.user.reload(); if (auth.currentUser.emailVerified) { await auth.currentUser.getIdToken(true); await iniciar(auth.currentUser); } else toast("Ainda não confirmado. Clique no link do e-mail."); };
+acoes.reenviar = async () => { await sendEmailVerification(S.user); toast("E-mail reenviado."); };
+acoes.sair = async () => { S.loginModo = "entrar"; history.replaceState(null, "", location.pathname + location.search); await signOut(auth); };
+
+onAuthStateChanged(auth, (u) => iniciar(u));
+
+async function iniciar(u) {
+  S.user = u; S.me = null;
+  if (!u) { telaLogin(); return; }
+  if (!u.emailVerified) { telaVerificar(); return; }
+  carregando();
+  try {
+    const snap = await getDoc(doc(db, "voluntarios", emailId(u.email)));
+    S.me = snap.exists() ? { id: snap.id, ...snap.data() } : null;
+  } catch (e) { show(`<div class="center-screen"><p class="erro">${esc(erroMsg(e))}</p><button class="btn" data-act="sair">Sair</button></div>`); return; }
+  rota();
+}
+
+// ---------- roteamento ----------
+async function rota() {
+  if (!S.user || !S.user.emailVerified) return;
+  const r = (location.hash || "#inicio").slice(1);
+  if (!S.me) return telaCadastro();
+  if (S.me.status === "inativo") return show(`<div class="center-screen"><img src="logo.png" alt="CN Kids" class="logo-big"><h1>Acesso desativado</h1><p>Fale com a coordenação de voluntários do CN Kids.</p><button class="btn sec" data-act="sair">Sair</button></div>`);
+  if (S.me.status === "pendente") return r === "trilha" ? telaTrilha() : telaPendente();
+  if (!S.me.dadosConfirmados) return telaConfirmar();
+  carregando();
+  try {
+    if (r === "eventos") return await telaEventos();
+    if (r === "trilha") return telaTrilha();
+    if (r === "perfil") return telaPerfil();
+    if (r === "coord" && isCoord()) return await telaCoord();
+    if (r === "coord-pessoas" && isAdmin()) return await telaPessoas();
+    if (r === "coord-importar" && isAdmin()) return telaImportar();
+    return await telaInicio();
+  } catch (e) { show(`<div class="page"><p class="erro">${esc(erroMsg(e))}</p></div>${nav(r)}`); }
+}
+
+// ---------- formulário de dados (cadastro, confirmação e perfil) ----------
+function camposDados(v = {}) {
+  return `
+    <div class="field"><label for="fn">Nome completo</label><input id="fn" name="nome" required value="${esc(v.nome)}" autocomplete="name"></div>
+    <div class="grid2">
+      <div class="field"><label for="fd">Nascimento</label><input id="fd" name="nascimento" type="date" required value="${esc(v.nascimento)}"></div>
+      <div class="field"><label for="fw">WhatsApp</label><input id="fw" name="whatsapp" type="tel" required value="${esc(v.whatsapp)}" placeholder="(00) 00000-0000" autocomplete="tel"></div>
+    </div>
+    <div class="field"><label for="fc">Coordenação de interesse</label><select id="fc" name="coordenacao">${
+      [...new Set([...COORDENACOES, v.coordenacao].filter(Boolean))].map((c) => `<option ${c === v.coordenacao ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>`;
+}
+const dadosDe = (v) => ({ nome: String(v.nome || "").trim(), nascimento: v.nascimento || "", whatsapp: String(v.whatsapp || "").trim(), coordenacao: v.coordenacao || "" });
+
+async function salvarAniversario(email, nome, nascimento) {
+  const md = mmdd(nascimento);
+  if (md) await setDoc(doc(db, "aniversarios", email), { nome, mmdd: md });
+}
+
+// ---------- cadastro de novo voluntário ----------
+async function telaCadastro() {
+  carregando();
+  let slots = [];
+  try { slots = await horariosLivres(); } catch (e) { console.error(e); }
+  show(`<div class="page" style="padding-bottom:40px">
+    <div class="row between"><img src="logo.png" alt="CN Kids" class="logo-small"><button class="linkbtn" data-act="sair">Sair</button></div>
+    <h1>Quero ser voluntário</h1>
+    <p class="muted">Não encontramos <b>${esc(S.user.email)}</b> no cadastro do ministério. Se você já é voluntário, saia e entre com o e-mail que usou no formulário. Se é novo, preencha abaixo.</p>
+    <form data-form="cadastro" class="stack">
+      ${camposDados({ nome: S.user.displayName || "" })}
+      <div class="card"><h2>Agende sua entrevista</h2>
+        ${slots.length ? `<p class="small muted">Horários livres na agenda dos líderes</p><div class="slots">${slots.map((s) =>
+          `<button type="button" class="slot" aria-pressed="false" data-act="slot" data-id="${esc(s.id)}">${esc(s.label)}</button>`).join("")}</div>
+          <input type="hidden" name="slot" id="slotSel">`
+        : '<p class="small muted">Ainda não há horários disponíveis. A coordenação vai entrar em contato pelo WhatsApp.</p>'}
+      </div>
+      <p class="erro"></p>
+      <button class="btn full" type="submit">Enviar cadastro</button>
+    </form>
+  </div>`);
+}
+acoes.slot = (d, el) => {
+  document.querySelectorAll(".slot").forEach((b) => b.setAttribute("aria-pressed", "false"));
+  el.setAttribute("aria-pressed", "true");
+  document.getElementById("slotSel").value = d.id;
+};
+async function horariosLivres() {
+  const snap = await getDocs(query(collection(db, "horarios"), where("quando", ">=", hojeISO()), orderBy("quando"), limit(60)));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((h) => !h.reservadoPor).slice(0, 12);
+}
+async function reservarHorario(slotId) {
+  const email = emailId(S.user.email);
+  await runTransaction(db, async (tx) => {
+    const ref = doc(db, "horarios", slotId);
+    const h = await tx.get(ref);
+    if (!h.exists() || h.data().reservadoPor) throw Object.assign(new Error("ocupado"), { code: "slot-ocupado" });
+    tx.update(ref, { reservadoPor: email, reservadoNome: S.me.nome });
+    tx.update(doc(db, "voluntarios", email), { entrevista: { id: slotId, label: h.data().label } });
+  });
+  S.me.entrevista = { id: slotId };
+}
+forms.cadastro = async (v) => {
+  const email = emailId(S.user.email);
+  const dados = dadosDe(v);
+  const novo = { ...dados, email, perfil: "voluntario", status: "pendente", origem: "app", trilha: [], entrevista: null, dadosConfirmados: true, uid: S.user.uid, criadoEm: serverTimestamp() };
+  await setDoc(doc(db, "voluntarios", email), novo);
+  S.me = { id: email, ...novo };
+  await salvarAniversario(email, dados.nome, dados.nascimento);
+  if (v.slot) {
+    try { await reservarHorario(v.slot); }
+    catch (e) { toast(e.code === "slot-ocupado" ? "Esse horário acabou de ser ocupado. Escolha outro na próxima tela." : erroMsg(e)); }
+  }
+  const snap = await getDoc(doc(db, "voluntarios", email));
+  S.me = { id: email, ...snap.data() };
+  rota();
+};
+
+// ---------- aguardando aprovação ----------
+async function telaPendente() {
+  const e = S.me.entrevista;
+  let slots = [];
+  if (!e) { try { slots = await horariosLivres(); } catch (x) { console.error(x); } }
+  show(`<div class="page">
+    <div class="row between"><img src="logo.png" alt="CN Kids" class="logo-small"><button class="linkbtn" data-act="sair">Sair</button></div>
+    <h1>Cadastro recebido, ${esc(primeiroNome(S.me.nome))}!</h1>
+    <span class="pill">Aguardando aprovação da coordenação</span>
+    ${e ? `<div class="card azul"><span class="label-top" style="color:var(--azul-escuro)">SUA ENTREVISTA</span><h2>${esc(e.label)}</h2><p class="small">Se precisar remarcar, fale com a coordenação pelo WhatsApp.</p></div>`
+      : `<div class="card"><h2>Agende sua entrevista</h2>${slots.length ? `<div class="slots">${slots.map((s) =>
+          `<button type="button" class="slot" data-act="reservar" data-id="${esc(s.id)}">${esc(s.label)}</button>`).join("")}</div>`
+        : '<p class="small muted">Ainda não há horários livres. A coordenação vai falar com você pelo WhatsApp.</p>'}</div>`}
+    <a class="card verde" href="#trilha" style="color:var(--texto)"><h2>Comece sua trilha de onboarding</h2><p class="small">Enquanto espera, conheça o ministério.</p></a>
+  </div>`);
+}
+acoes.reservar = async (d) => {
+  try { await reservarHorario(d.id); toast("Entrevista agendada!"); }
+  catch (e) { toast(e.code === "slot-ocupado" ? "Esse horário acabou de ser ocupado." : erroMsg(e)); }
+  const snap = await getDoc(doc(db, "voluntarios", S.me.id)); S.me = { id: S.me.id, ...snap.data() }; rota();
+};
+
+// ---------- primeiro acesso de quem veio da planilha ----------
+function telaConfirmar() {
+  show(`<div class="page" style="padding-bottom:40px">
+    <img src="logo.png" alt="CN Kids" class="logo-small" style="align-self:flex-start">
+    <h1>Bem-vindo(a) ao app!</h1>
+    <p class="muted">Encontramos seu cadastro. Confira seus dados e corrija o que estiver desatualizado.</p>
+    <form data-form="confirmar" class="stack">${camposDados(S.me)}<p class="erro"></p><button class="btn full" type="submit">Confirmar meus dados</button></form>
+  </div>`);
+}
+forms.confirmar = async (v) => {
+  const dados = dadosDe(v);
+  await updateDoc(doc(db, "voluntarios", S.me.id), { ...dados, dadosConfirmados: true, uid: S.user.uid });
+  await salvarAniversario(S.me.id, dados.nome, dados.nascimento);
+  Object.assign(S.me, dados, { dadosConfirmados: true });
+  location.hash = "#inicio"; rota();
+};
+
+// ---------- início ----------
+async function telaInicio() {
+  const [anivSnap, devSnap, evs] = await Promise.all([
+    getDocs(query(collection(db, "aniversarios"), where("mmdd", "==", proximosMmdd(1)[0]))),
+    getDoc(doc(db, "conteudo", "devocional")),
+    proximosEventos(2),
+  ]);
+  const souEu = anivSnap.docs.some((d) => d.id === S.me.id);
+  const aniv = anivSnap.docs.filter((d) => d.id !== S.me.id).map((d) => d.data().nome).filter(Boolean);
+  const dev = devSnap.exists() ? devSnap.data() : null;
+  const feitas = (S.me.trilha || []).filter((id) => TRILHA.some((t) => t.id === id)).length;
+  const prox = TRILHA.find((t) => !(S.me.trilha || []).includes(t.id));
+  const msg = `Feliz aniversário${aniv.length === 1 ? ", " + primeiroNome(aniv[0]) : ""}! Que Deus abençoe sua vida e seu serviço no CN Kids. Com carinho, equipe CN Kids.`;
+  show(`<div class="page">
+    <div class="row between">
+      <div class="stack" style="gap:2px"><div class="row" style="gap:8px"><img src="logo.png" alt="CN Kids" class="logo-small"><span class="small muted" style="font-weight:800;letter-spacing:.06em">VOLUNTÁRIOS</span></div>
+      <h1>Olá, ${esc(primeiroNome(S.me.nome))}!</h1></div>
+    </div>
+    ${souEu ? `<div class="card amarelo"><h2>Feliz aniversário, ${esc(primeiroNome(S.me.nome))}!</h2><p>Hoje o CN Kids celebra a sua vida. Obrigado por servir com a gente!</p></div>` : ""}
+    ${aniv.length ? `<div class="card rosa"><h2 style="color:#fff">Aniversariantes de hoje</h2><p>${esc(aniv.join(", "))}</p>
+      <a class="btn branco" style="align-self:flex-start" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Enviar parabéns no WhatsApp</a></div>` : ""}
+    ${dev ? `<div class="card amarelo"><span class="label-top" style="color:var(--amarelo-texto)">DEVOCIONAL DO DIA</span><h2>${esc(dev.titulo)}</h2>
+      ${dev.referencia ? `<p class="small" style="font-weight:700">${esc(dev.referencia)}</p>` : ""}<p style="white-space:pre-line">${esc(dev.texto)}</p></div>` : ""}
+    <div class="stack"><div class="row between"><h2>Próximos eventos</h2><a href="#eventos" class="small">Ver todos</a></div>
+      ${evs.length ? evs.map(cardEventoMini).join("") : '<p class="muted small">Nenhum evento marcado.</p>'}</div>
+    <a class="card verde" href="#trilha" style="color:var(--texto)">
+      <div class="row between"><h2>Sua trilha de onboarding</h2><b style="color:var(--verde-texto)">${feitas} de ${TRILHA.length}</b></div>
+      <div class="progress"><div style="width:${Math.round((feitas / TRILHA.length) * 100)}%"></div></div>
+      <p class="small">${prox ? "Próxima etapa: " + esc(prox.titulo) : "Trilha concluída!"}</p></a>
+  </div>${nav("inicio")}`);
+}
+function dataBox(iso) { const d = new Date(iso); return `<div class="date"><b>${pad(d.getDate())}</b><span>${MESES[d.getMonth()]}</span></div>`; }
+function cardEventoMini(e) {
+  return `<a href="#eventos" class="card" style="flex-direction:row;align-items:center;gap:14px;color:var(--texto)">${dataBox(e.inicio)}
+    <div class="stack" style="gap:2px"><b>${esc(e.titulo)}</b><span class="small muted">${esc(fmtQuando(e.inicio))}${e.local ? " · " + esc(e.local) : ""}</span></div></a>`;
+}
+async function proximosEventos(n, tipo) {
+  // Filtra o tipo no app para não precisar de índice composto no Firestore.
+  const snap = await getDocs(query(collection(db, "eventos"), where("inicio", ">=", hojeISO()), orderBy("inicio"), limit(100)));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((e) => !tipo || e.tipo === tipo).slice(0, n);
+}
+
+// ---------- eventos ----------
+async function telaEventos() {
+  const aba = S.eventosAba;
+  const evs = await proximosEventos(30, aba);
+  const email = S.me.id;
+  const pres = await Promise.all(evs.map(async (e) => {
+    if (!e.comPresenca) return null;
+    const s = await getDocs(collection(db, "eventos", e.id, "presencas"));
+    return { total: s.size, vou: s.docs.some((d) => d.id === email), nomes: s.docs.map((d) => d.data().nome) };
+  }));
+  show(`<div class="page">
+    <h1>Eventos</h1>
+    <div class="tabs"><button data-act="aba" data-a="cnkids" aria-pressed="${aba === "cnkids"}">CN Kids</button><button data-act="aba" data-a="igreja" aria-pressed="${aba === "igreja"}">Igreja</button></div>
+    ${evs.length ? evs.map((e, i) => {
+      const p = pres[i];
+      return `<div class="card">
+        <div class="row" style="gap:14px">${dataBox(e.inicio)}<div class="stack" style="gap:2px"><b>${esc(e.titulo)}</b><span class="small muted">${esc(fmtQuando(e.inicio))}${e.local ? " · " + esc(e.local) : ""}</span></div></div>
+        ${e.descricao ? `<p class="small" style="white-space:pre-line">${esc(e.descricao)}</p>` : ""}
+        ${p ? `<div class="row between"><span class="small muted">${p.total} confirmado${p.total === 1 ? "" : "s"}</span>
+          <button class="btn small ${p.vou ? "sec" : ""}" data-act="presenca" data-id="${esc(e.id)}" data-vou="${p.vou ? 1 : 0}">${p.vou ? "Presença confirmada" : "Confirmar presença"}</button></div>
+          ${isCoord() && p.total ? `<details><summary class="small" style="cursor:pointer;font-weight:700">Ver confirmados</summary><p class="small">${esc(p.nomes.join(", "))}</p></details>` : ""}` : ""}
+        ${isCoord() ? `<button class="linkbtn small" style="align-self:flex-start;color:var(--erro)" data-act="apagarEvento" data-id="${esc(e.id)}">Apagar evento</button>` : ""}
+      </div>`;
+    }).join("") : '<p class="muted">Nenhum evento marcado.</p>'}
+    ${isCoord() ? `<details class="card"><summary style="cursor:pointer;font-weight:800">Novo evento</summary>
+      <form data-form="evento" class="stack" style="margin-top:10px">
+        <div class="field"><label for="et">Título</label><input id="et" name="titulo" required></div>
+        <div class="grid2"><div class="field"><label for="ei">Data e hora</label><input id="ei" name="inicio" type="datetime-local" required></div>
+        <div class="field"><label for="el">Local</label><input id="el" name="local"></div></div>
+        <div class="field"><label for="ed">Descrição</label><textarea id="ed" name="descricao"></textarea></div>
+        <div class="field"><label for="ety">Calendário</label><select id="ety" name="tipo"><option value="cnkids" ${aba === "cnkids" ? "selected" : ""}>CN Kids</option><option value="igreja" ${aba === "igreja" ? "selected" : ""}>Igreja</option></select></div>
+        <label class="row" style="font-weight:600"><input type="checkbox" name="comPresenca" checked style="width:auto"> Voluntários confirmam presença</label>
+        <p class="erro"></p><button class="btn" type="submit">Publicar evento</button>
+      </form></details>` : ""}
+  </div>${nav("eventos")}`);
+}
+acoes.aba = (d) => { S.eventosAba = d.a; rota(); };
+acoes.presenca = async (d) => {
+  const ref = doc(db, "eventos", d.id, "presencas", S.me.id);
+  if (d.vou === "1") await deleteDoc(ref); else await setDoc(ref, { nome: S.me.nome, em: serverTimestamp() });
+  rota();
+};
+acoes.apagarEvento = async (d) => { if (!confirm("Apagar este evento?")) return; await deleteDoc(doc(db, "eventos", d.id)); toast("Evento apagado."); rota(); };
+forms.evento = async (v) => {
+  await addDoc(collection(db, "eventos"), { titulo: v.titulo.trim(), inicio: v.inicio, local: (v.local || "").trim(), descricao: (v.descricao || "").trim(), tipo: v.tipo, comPresenca: !!v.comPresenca, criadoPor: S.me.id });
+  S.eventosAba = v.tipo; toast("Evento publicado."); rota();
+};
+
+// ---------- trilha ----------
+function telaTrilha() {
+  const feitas = new Set(S.me.trilha || []);
+  const atual = TRILHA.find((t) => !feitas.has(t.id));
+  const n = TRILHA.filter((t) => feitas.has(t.id)).length;
+  show(`<div class="page">
+    ${S.me.status === "pendente" ? '<a href="#inicio" class="small">← Voltar</a>' : ""}
+    <h1>Trilha de onboarding</h1>
+    <p class="muted">${TRILHA.length} passos para você chegar pronto ao seu primeiro dia de serviço.</p>
+    <div class="row"><div class="progress" style="background:var(--linha)"><div style="width:${Math.round((n / TRILHA.length) * 100)}%"></div></div><b style="color:var(--verde-texto)">${n} de ${TRILHA.length}</b></div>
+    ${TRILHA.map((t, i) => {
+      const feito = feitas.has(t.id); const eAtual = atual && atual.id === t.id;
+      return `<div class="step ${feito ? "feito" : eAtual ? "atual" : ""}">
+        <div class="dot">${feito ? icon.check : i + 1}</div>
+        <div class="stack" style="gap:4px;flex:1"><b>${esc(t.titulo)}</b><p class="small muted">${esc(t.texto)}</p>
+          ${t.link ? `<a class="small" href="${esc(t.link)}" target="_blank" rel="noopener">Abrir material</a>` : ""}
+          <button class="linkbtn small" style="align-self:flex-start;padding:6px 0" data-act="etapa" data-id="${esc(t.id)}">${feito ? "Desmarcar" : "Marcar como concluída"}</button></div>
+      </div>`;
+    }).join("")}
+  </div>${S.me.status === "pendente" ? "" : nav("trilha")}`);
+}
+acoes.etapa = async (d) => {
+  const set = new Set(S.me.trilha || []);
+  set.has(d.id) ? set.delete(d.id) : set.add(d.id);
+  const trilha = [...set];
+  await updateDoc(doc(db, "voluntarios", S.me.id), { trilha });
+  S.me.trilha = trilha; telaTrilha();
+};
+
+// ---------- perfil ----------
+function telaPerfil() {
+  show(`<div class="page">
+    <h1>Meu perfil</h1>
+    <span class="pill azul">${esc(PERFIS[S.me.perfil] || S.me.perfil)}</span>
+    <p class="small muted">${esc(S.me.id)}</p>
+    <form data-form="perfil" class="stack">${camposDados(S.me)}<p class="erro"></p><button class="btn" type="submit">Salvar</button></form>
+    <hr><button class="btn sec" data-act="sair">Sair do app</button>
+  </div>${nav("perfil")}`);
+}
+forms.perfil = async (v) => {
+  const dados = dadosDe(v);
+  await updateDoc(doc(db, "voluntarios", S.me.id), dados);
+  await salvarAniversario(S.me.id, dados.nome, dados.nascimento);
+  Object.assign(S.me, dados); toast("Dados salvos.");
+};
+
+// ---------- coordenação ----------
+async function telaCoord() {
+  const semana = proximosMmdd(7);
+  const [pendSnap, anivSnap, horSnap, devSnap] = await Promise.all([
+    getDocs(query(collection(db, "voluntarios"), where("status", "==", "pendente"))),
+    getDocs(query(collection(db, "aniversarios"), where("mmdd", "in", semana))),
+    getDocs(query(collection(db, "horarios"), where("quando", ">=", hojeISO()), orderBy("quando"))),
+    getDoc(doc(db, "conteudo", "devocional")),
+  ]);
+  const pend = pendSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const aniv = anivSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => semana.indexOf(a.mmdd) - semana.indexOf(b.mmdd));
+  const hor = horSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const dev = devSnap.exists() ? devSnap.data() : {};
+  const hoje = semana[0];
+  show(`<div class="page">
+    <h1>Coordenação</h1>
+    <span class="pill">${esc(PERFIS[S.me.perfil])}</span>
+    <div class="grid3">
+      <div class="tile"><b>${pend.length}</b><span>aguardando aprovação</span></div>
+      <div class="tile"><b>${hor.filter((h) => h.reservadoPor).length}</b><span>entrevistas marcadas</span></div>
+      <div class="tile"><b>${aniv.length}</b><span>aniversários na semana</span></div>
+    </div>
+
+    <div class="card"><h2>Aguardando aprovação</h2>
+      ${pend.length ? pend.map((p) => `<div class="person"><div class="info"><b>${esc(p.nome)}</b>
+        <span class="small muted">${esc(p.entrevista?.label || "Sem entrevista marcada")} · ${esc(p.coordenacao || "")}</span>
+        <span class="small"><a href="https://wa.me/55${esc(soDigitos(p.whatsapp))}" target="_blank" rel="noopener">${esc(p.whatsapp)}</a></span></div>
+        <div class="stack" style="gap:4px"><button class="btn small" data-act="aprovar" data-id="${esc(p.id)}">Aprovar</button>
+        <button class="btn small perigo" data-act="recusar" data-id="${esc(p.id)}">Recusar</button></div></div>`).join("")
+        : '<p class="small muted">Ninguém aguardando.</p>'}
+    </div>
+
+    <div class="card"><h2>Aniversariantes da semana</h2>
+      ${aniv.length ? aniv.map((a) => {
+        const [m, d] = a.mmdd.split("-");
+        const msg = `Feliz aniversário, ${primeiroNome(a.nome)}! Que Deus abençoe sua vida e seu serviço no CN Kids. Com carinho, equipe CN Kids.`;
+        return `<div class="person"><div class="info"><b>${esc(a.nome)}</b><span class="small muted">${a.mmdd === hoje ? "Hoje" : `${d}/${m}`}</span></div>
+          <a class="btn small ${a.mmdd === hoje ? "" : "sec"}" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">WhatsApp</a></div>`;
+      }).join("") : '<p class="small muted">Nenhum nesta semana.</p>'}
+    </div>
+
+    <div class="card"><h2>Horários de entrevista</h2>
+      ${hor.length ? hor.map((h) => `<div class="person"><div class="info"><b>${esc(h.label)}</b><span class="small muted">${h.reservadoPor ? "Reservado: " + esc(h.reservadoNome || h.reservadoPor) : "Livre"}</span></div>
+        <button class="btn small perigo" data-act="apagarHorario" data-id="${esc(h.id)}">Remover</button></div>`).join("") : '<p class="small muted">Nenhum horário cadastrado.</p>'}
+      <form data-form="horario" class="row" style="align-items:flex-end">
+        <div class="field" style="flex:1"><label for="hq">Novo horário</label><input id="hq" name="quando" type="datetime-local" required></div>
+        <button class="btn small" type="submit">Adicionar</button>
+      </form>
+    </div>
+
+    <details class="card"><summary style="cursor:pointer;font-weight:800">Devocional do dia</summary>
+      <form data-form="devocional" class="stack" style="margin-top:10px">
+        <div class="field"><label for="dt">Título</label><input id="dt" name="titulo" required value="${esc(dev.titulo)}"></div>
+        <div class="field"><label for="dr">Versículo / referência</label><input id="dr" name="referencia" value="${esc(dev.referencia)}"></div>
+        <div class="field"><label for="dx">Texto</label><textarea id="dx" name="texto" required>${esc(dev.texto)}</textarea></div>
+        <p class="erro"></p><button class="btn" type="submit">Publicar devocional</button>
+      </form></details>
+
+    ${isAdmin() ? `<div class="card"><h2>Administração</h2>
+      <a class="btn sec" href="#coord-pessoas">Voluntários e perfis de acesso</a>
+      <a class="btn sec" href="#coord-importar">Importar planilha do Google Forms</a></div>` : ""}
+  </div>${nav("coord")}`);
+}
+acoes.aprovar = async (d) => { await updateDoc(doc(db, "voluntarios", d.id), { status: "ativo", dadosConfirmados: true }); toast("Voluntário aprovado."); rota(); };
+acoes.recusar = async (d) => {
+  if (!confirm("Recusar este cadastro? A pessoa perde o acesso ao app.")) return;
+  await updateDoc(doc(db, "voluntarios", d.id), { status: "inativo" });
+  await deleteDoc(doc(db, "aniversarios", d.id)).catch(() => {});
+  toast("Cadastro recusado."); rota();
+};
+acoes.apagarHorario = async (d) => {
+  const h = await getDoc(doc(db, "horarios", d.id));
+  if (h.exists() && h.data().reservadoPor && !confirm("Este horário está reservado. Remover mesmo assim? Avise a pessoa.")) return;
+  if (h.exists() && h.data().reservadoPor) await updateDoc(doc(db, "voluntarios", h.data().reservadoPor), { entrevista: null }).catch(() => {});
+  await deleteDoc(doc(db, "horarios", d.id)); rota();
+};
+forms.horario = async (v) => {
+  await addDoc(collection(db, "horarios"), { quando: v.quando, label: fmtQuando(v.quando), reservadoPor: null, reservadoNome: "" });
+  toast("Horário adicionado."); rota();
+};
+forms.devocional = async (v) => {
+  await setDoc(doc(db, "conteudo", "devocional"), { titulo: v.titulo.trim(), referencia: (v.referencia || "").trim(), texto: v.texto.trim(), atualizadoEm: serverTimestamp(), por: S.me.id });
+  toast("Devocional publicado.");
+};
+
+// ---------- administração: pessoas e perfis ----------
+async function telaPessoas() {
+  const snap = await getDocs(collection(db, "voluntarios"));
+  const todos = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => String(a.nome).localeCompare(String(b.nome), "pt-BR"));
+  const podeDar = (p) => RANK[p] <= rank() && (p !== "superadmin" || S.me.perfil === "superadmin");
+  show(`<div class="page">
+    <a href="#coord" class="small">← Coordenação</a>
+    <h1>Voluntários</h1>
+    <p class="small muted">${todos.length} cadastrados · ${todos.filter((t) => t.status === "ativo").length} ativos</p>
+    <div class="field"><label for="busca">Buscar</label><input id="busca" placeholder="Nome ou e-mail" oninput="document.querySelectorAll('[data-pessoa]').forEach(el=>el.style.display=el.dataset.pessoa.includes(this.value.toLowerCase())?'':'none')"></div>
+    <div class="card" style="gap:0">
+      ${todos.map((p) => `<div class="person" data-pessoa="${esc((p.nome + " " + p.id).toLowerCase())}" style="flex-wrap:wrap">
+        <div class="info" style="min-width:180px"><b>${esc(p.nome)}</b><span class="small muted">${esc(p.id)}</span>
+          <span class="small muted">${p.status === "ativo" ? (p.dadosConfirmados ? "Ativo" : "Ativo · ainda não acessou") : p.status === "pendente" ? "Pendente" : "Inativo"}${p.nascimento ? " · " + esc(fmtData(p.nascimento)) : ""}</span></div>
+        <select aria-label="Perfil de ${esc(p.nome)}" data-perfil="${esc(p.id)}" style="width:auto" ${p.id === S.me.id || !podeDar(p.perfil) ? "disabled" : ""}>
+          ${Object.entries(PERFIS).filter(([k]) => podeDar(k) || k === p.perfil).map(([k, l]) => `<option value="${k}" ${k === p.perfil ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+        ${p.id !== S.me.id && podeDar(p.perfil) ? `<button class="btn small ${p.status === "inativo" ? "" : "perigo"}" data-act="status" data-id="${esc(p.id)}" data-s="${p.status === "inativo" ? "ativo" : "inativo"}">${p.status === "inativo" ? "Reativar" : "Desativar"}</button>` : ""}
+      </div>`).join("")}
+    </div>
+  </div>${nav("coord")}`);
+  document.querySelectorAll("[data-perfil]").forEach((sel) => sel.addEventListener("change", async () => {
+    try { await updateDoc(doc(db, "voluntarios", sel.dataset.perfil), { perfil: sel.value }); toast("Perfil atualizado."); }
+    catch (e) { toast(erroMsg(e)); rota(); }
+  }));
+}
+acoes.status = async (d) => {
+  if (d.s === "inativo" && !confirm("Desativar o acesso desta pessoa?")) return;
+  await updateDoc(doc(db, "voluntarios", d.id), { status: d.s }); rota();
+};
+
+// ---------- administração: importar planilha ----------
+const CAMPOS = [
+  ["email", "E-mail (obrigatório)", /e-?mail/i],
+  ["nome", "Nome", /nome/i],
+  ["nascimento", "Data de nascimento", /nasc|anivers/i],
+  ["whatsapp", "WhatsApp / telefone", /whats|telefone|celular|fone/i],
+  ["coordenacao", "Coordenação / área", /coorden|área|area|ministério|ministerio/i],
+];
+function telaImportar() {
+  const h = S.importHeader, rows = S.importRows;
+  const guess = (re) => (h ? h.findIndex((x) => re.test(x)) : -1);
+  show(`<div class="page">
+    <a href="#coord" class="small">← Coordenação</a>
+    <h1>Importar planilha</h1>
+    <p class="small">No Google Planilhas, abra a planilha de respostas do formulário e vá em <b>Arquivo › Fazer download › Valores separados por vírgula (.csv)</b>. Depois escolha o arquivo aqui.</p>
+    <div class="field"><label for="csv">Arquivo .csv</label><input id="csv" type="file" accept=".csv,text/csv"></div>
+    ${h ? `<div class="card"><h2>Qual coluna é qual?</h2><p class="small muted">${rows.length} linhas encontradas.</p>
+      <form data-form="importar" class="stack">
+        ${CAMPOS.map(([k, l, re]) => `<div class="field"><label for="m_${k}">${l}</label><select id="m_${k}" name="${k}"><option value="-1">(não importar)</option>${
+          h.map((c, i) => `<option value="${i}" ${guess(re) === i ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>`).join("")}
+        <label class="row" style="font-weight:600"><input type="checkbox" name="atualizar" style="width:auto"> Atualizar quem já está no app (sobrescreve nome, nascimento, WhatsApp e coordenação)</label>
+        <div class="table-wrap"><table><tr>${h.map((c) => `<th>${esc(c)}</th>`).join("")}</tr>${rows.slice(0, 3).map((r) => `<tr>${h.map((_, i) => `<td>${esc(r[i])}</td>`).join("")}</tr>`).join("")}</table></div>
+        <p class="erro"></p><button class="btn" type="submit">Importar voluntários</button>
+      </form></div>` : ""}
+  </div>${nav("coord")}`);
+}
+function parseCsv(txt) {
+  const out = []; let row = [], cur = "", q = false;
+  txt = txt.replace(/^﻿/, "");
+  const sep = (txt.split("\n")[0].match(/;/g) || []).length > (txt.split("\n")[0].match(/,/g) || []).length ? ";" : ",";
+  for (let i = 0; i < txt.length; i++) {
+    const c = txt[i];
+    if (q) { if (c === '"') { if (txt[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+    else if (c === '"') q = true;
+    else if (c === sep) { row.push(cur); cur = ""; }
+    else if (c === "\n" || c === "\r") { if (c === "\r" && txt[i + 1] === "\n") i++; row.push(cur); out.push(row); row = []; cur = ""; }
+    else cur += c;
+  }
+  if (cur || row.length) { row.push(cur); out.push(row); }
+  return out.filter((r) => r.some((x) => x.trim()));
+}
+function lerCsv(file) {
+  if (!file) return;
+  const fr = new FileReader();
+  fr.onload = () => { const all = parseCsv(fr.result); S.importHeader = all[0] || []; S.importRows = all.slice(1); telaImportar(); };
+  fr.readAsText(file, "utf-8");
+}
+function normData(s) {
+  s = String(s || "").trim();
+  let m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+  if (m) { let y = +m[3]; if (y < 100) y += y > 30 ? 1900 : 2000; return `${y}-${pad(m[2])}-${pad(m[1])}`; }
+  m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : "";
+}
+forms.importar = async (v) => {
+  const col = (k) => +v[k];
+  if (col("email") < 0) throw Object.assign(new Error(), { userMsg: "Escolha a coluna de e-mail." });
+  const existentes = new Set((await getDocs(collection(db, "voluntarios"))).docs.map((d) => d.id));
+  const vistos = new Set(); let novos = 0, atualizados = 0, pulados = 0, invalidos = 0;
+  const ops = [];
+  for (const r of S.importRows) {
+    const get = (k) => (col(k) >= 0 ? String(r[col(k)] || "").trim() : "");
+    const email = emailId(get("email"));
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { invalidos++; continue; }
+    if (vistos.has(email)) { pulados++; continue; }
+    vistos.add(email);
+    const dados = { nome: get("nome"), nascimento: normData(get("nascimento")), whatsapp: get("whatsapp"), coordenacao: get("coordenacao") };
+    if (existentes.has(email)) {
+      if (!v.atualizar) { pulados++; continue; }
+      ops.push(["upd", email, dados]); atualizados++;
+    } else {
+      ops.push(["new", email, { ...dados, email, perfil: "voluntario", status: "ativo", origem: "planilha", trilha: [], entrevista: null, dadosConfirmados: false, criadoEm: serverTimestamp() }]); novos++;
+    }
+  }
+  for (let i = 0; i < ops.length; i += 200) {
+    const b = writeBatch(db);
+    for (const [tipo, email, d] of ops.slice(i, i + 200)) {
+      if (tipo === "new") b.set(doc(db, "voluntarios", email), d); else b.update(doc(db, "voluntarios", email), d);
+      const md = mmdd(d.nascimento);
+      if (md) b.set(doc(db, "aniversarios", email), { nome: d.nome, mmdd: md });
+    }
+    await b.commit();
+  }
+  S.importHeader = null; S.importRows = null;
+  show(`<div class="page"><h1>Importação concluída</h1>
+    <div class="card"><p><b>${novos}</b> voluntários novos</p><p><b>${atualizados}</b> atualizados</p><p><b>${pulados}</b> já existiam ou repetidos (pulados)</p><p><b>${invalidos}</b> linhas sem e-mail válido</p></div>
+    <p class="small">Agora avise nos grupos de WhatsApp: cada voluntário entra com o mesmo e-mail do formulário, pelo Google ou criando uma senha.</p>
+    <a class="btn" href="#coord-pessoas">Ver voluntários</a></div>${nav("coord")}`);
+};
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

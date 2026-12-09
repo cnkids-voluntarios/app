@@ -1,0 +1,76 @@
+rules_version = '2';
+// Regras de segurança do banco de dados do app CN Kids.
+// Cole este conteúdo em: Console do Firebase > Firestore Database > Regras > Publicar.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signed() { return request.auth != null && request.auth.token.email_verified == true; }
+    function myEmail() { return request.auth.token.email.lower(); }
+    function meRef() { return /databases/$(database)/documents/voluntarios/$(myEmail()); }
+    function rk(p) { return p == 'superadmin' ? 3 : (p == 'admin' ? 2 : (p == 'coordenador' ? 1 : 0)); }
+    // -1 = sem acesso; 0 = voluntário ativo; 1 = coordenador; 2 = admin; 3 = super admin
+    function myRank() {
+      return (signed() && exists(meRef()) && get(meRef()).data.status == 'ativo') ? rk(get(meRef()).data.perfil) : -1;
+    }
+    function ativo() { return myRank() >= 0; }
+    function coord() { return myRank() >= 1; }
+    function admin() { return myRank() >= 2; }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    function statusOk() { return request.resource.data.status in ['ativo', 'pendente', 'inativo']; }
+
+    match /voluntarios/{email} {
+      allow get: if signed() && (email == myEmail() || coord());
+      allow list: if coord();
+
+      allow create: if signed() && statusOk() && (
+        // novo voluntário se cadastrando pelo app
+        (email == myEmail() && request.resource.data.email == email
+          && request.resource.data.perfil == 'voluntario' && request.resource.data.status == 'pendente')
+        // importação da planilha por um administrador
+        || (admin() && request.resource.data.perfil == 'voluntario')
+      );
+
+      allow update: if signed() && statusOk() && (
+        // a própria pessoa edita seus dados (nunca perfil nem status)
+        (email == myEmail() && changed().hasOnly(['nome', 'nascimento', 'whatsapp', 'coordenacao', 'trilha', 'entrevista', 'dadosConfirmados', 'uid']))
+        // coordenação aprova, recusa e cuida da entrevista
+        || (coord() && email != myEmail() && rk(resource.data.perfil) < myRank()
+          && changed().hasOnly(['status', 'dadosConfirmados', 'entrevista']))
+        // administração muda dados e perfil (até o próprio nível)
+        || (admin() && email != myEmail() && rk(resource.data.perfil) <= myRank() && rk(request.resource.data.perfil) <= myRank()
+          && changed().hasOnly(['nome', 'nascimento', 'whatsapp', 'coordenacao', 'perfil', 'status', 'dadosConfirmados', 'entrevista']))
+      );
+      allow delete: if false;
+    }
+
+    match /aniversarios/{email} {
+      allow read: if ativo();
+      allow create, update: if signed() && (email == myEmail() || coord())
+        && request.resource.data.keys().hasOnly(['nome', 'mmdd']);
+      allow delete: if coord();
+    }
+
+    match /horarios/{id} {
+      allow read: if signed();
+      allow create, delete: if coord();
+      allow update: if coord() || (signed() && resource.data.reservadoPor == null
+        && request.resource.data.reservadoPor == myEmail()
+        && changed().hasOnly(['reservadoPor', 'reservadoNome']));
+    }
+
+    match /eventos/{id} {
+      allow read: if ativo();
+      allow write: if coord();
+      match /presencas/{email} {
+        allow read: if ativo();
+        allow create, update: if ativo() && email == myEmail();
+        allow delete: if ativo() && (email == myEmail() || coord());
+      }
+    }
+
+    match /conteudo/{id} {
+      allow read: if ativo();
+      allow write: if coord();
+    }
+  }
+}
