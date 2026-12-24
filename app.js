@@ -7,10 +7,10 @@ import {
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
 import {
   getFirestore, connectFirestoreEmulator, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc, collection,
-  query, where, orderBy, limit, writeBatch, runTransaction, serverTimestamp,
+  query, where, orderBy, limit, writeBatch, runTransaction, serverTimestamp, arrayUnion,
 } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
-import { firebaseConfig } from "./firebase-config.js?v=10";
-import { CULTOS, TRILHA as TRILHA_PADRAO, PERFIS } from "./config.js?v=10";
+import { firebaseConfig } from "./firebase-config.js?v=12";
+import { CULTOS, TRILHA as TRILHA_PADRAO, PERFIS } from "./config.js?v=12";
 
 const fb = initializeApp(firebaseConfig);
 const auth = getAuth(fb);
@@ -89,7 +89,7 @@ function nav(atual) {
   const itens = [["inicio", "Início", icon.casa], ["feed", "Feed", icon.feed], ["eventos", "Eventos", icon.cal], ["oracao", "Oração", icon.oracao], ["perfil", "Perfil", icon.pessoa]];
   if (isCoord()) itens.push(["coord", "Coordenação", icon.painel]);
   return `<nav class="nav" aria-label="Menu"><div class="inner">${itens.map(([r, l, i]) =>
-    `<a href="#${r}" ${atual === r ? 'aria-current="page"' : ""}>${i}${l}</a>`).join("")}</div></nav>`;
+    `<a href="#${r}" ${atual === r ? 'aria-current="page"' : ""}>${i}${l}${r === "coord" ? badgeCandidaturas() : ""}</a>`).join("")}</div></nav>`;
 }
 function show(html) { $app.innerHTML = html; window.scrollTo(0, 0); }
 function carregando() { show(`<div class="center-screen"><img src="logo.png" alt="CN Kids" class="logo-big"><p class="muted">Carregando…</p></div>`); }
@@ -312,7 +312,7 @@ acoes.sair = async () => { S.loginModo = "entrar"; history.replaceState(null, ""
 onAuthStateChanged(auth, (u) => iniciar(u));
 
 async function iniciar(u) {
-  S.user = u; S.me = null;
+  S.user = u; S.me = null; S.souCoordenador = false; S.candPend = []; S.editCoord = undefined; S.addEquipe = null; cacheDir.clear();
   if (!u) { telaLogin(); return; }
   if (!u.emailVerified) { telaVerificar(); return; }
   carregando();
@@ -320,6 +320,10 @@ async function iniciar(u) {
     const snap = await getDoc(doc(db, "voluntarios", emailId(u.email)));
     S.me = snap.exists() ? { id: snap.id, ...snap.data() } : null;
     await carregarTrilha();
+    if (S.me?.status === "ativo" && S.me.dadosConfirmados) {
+      sincronizarDiretorio().catch((e) => console.error(e));
+      atualizarCandidaturas();
+    }
   } catch (e) { show(`<div class="center-screen"><p class="erro">${esc(erroMsg(e))}</p><button class="btn" data-act="sair">Sair</button></div>`); return; }
   rota();
 }
@@ -346,9 +350,10 @@ async function rotaTela() {
   try {
     if (r === "eventos") return await telaEventos();
     if (r === "trilha") return telaTrilha();
-    if (r === "perfil") return telaPerfil();
+    if (r === "perfil") return await telaPerfil();
     if (r === "biblioteca") return await telaBiblioteca();
     if (r === "coordenacoes") return await telaCoordenacoes();
+    if (r.startsWith("equipe/")) return await telaEquipe(decodeURIComponent(r.slice(7)));
     if (r === "oracao") return await telaOracao();
     if (r === "feed") return await telaFeed();
     if (r === "coord-checkins" && isCoord()) return await telaCheckins();
@@ -370,6 +375,8 @@ function camposDados(v = {}) {
       <div class="field"><label for="fd">Nascimento</label><input id="fd" name="nascimento" type="date" required value="${esc(v.nascimento)}"></div>
       <div class="field"><label for="fw">WhatsApp com DDD</label><input id="fw" name="whatsapp" type="tel" inputmode="numeric" data-mask="tel" required pattern="\\(\\d{2}\\) \\d{4,5}-\\d{4}" title="Use o formato (11) 98888-7777" value="${esc(mascaraTel(v.whatsapp))}" placeholder="(11) 98888-7777" autocomplete="tel"></div>
     </div>
+    <label class="row" style="font-weight:600;min-height:44px;gap:12px"><input type="checkbox" name="mostrarWhatsapp" value="1" ${v.mostrarWhatsapp ? "checked" : ""} style="width:22px;height:22px;flex-shrink:0"> Mostrar meu WhatsApp para os outros voluntários na lista das equipes</label>
+    ${S.souCoordenador ? '<p class="small muted">Como você coordena uma equipe, seu WhatsApp aparece mesmo com a opção desmarcada.</p>' : ""}
     <div class="field"><label for="fi">Instagram</label><input id="fi" name="instagram" value="${esc(v.instagram)}" placeholder="@seuperfil" autocapitalize="none" autocomplete="off"></div>
     <div class="card azul" style="gap:8px">
       <div class="field"><label for="fdi">Discipulador(a)</label><input id="fdi" name="discipulador" value="${esc(v.discipulador)}" placeholder="Nome do seu discipulador(a)" ${v.semDiscipulador ? "disabled" : ""}></div>
@@ -391,7 +398,7 @@ const dadosDe = (v) => {
   const semDisc = !!v.semDiscipulador;
   if (!semDisc && !String(v.discipulador || "").trim()) throw Object.assign(new Error(), { userMsg: "Informe seu discipulador(a) ou marque \"Ainda não tenho discipulador(a)\"." });
   return {
-    nome: String(v.nome || "").trim(), nascimento: v.nascimento || "", whatsapp: mascaraTel(v.whatsapp), coordenacao: listaCultos(v.coordenacao),
+    nome: String(v.nome || "").trim(), nascimento: v.nascimento || "", whatsapp: mascaraTel(v.whatsapp), mostrarWhatsapp: !!v.mostrarWhatsapp, coordenacao: listaCultos(v.coordenacao),
     instagram: normInsta(v.instagram),
     semDiscipulador: semDisc,
     discipulador: semDisc ? "" : String(v.discipulador || "").trim(),
@@ -546,6 +553,7 @@ forms.confirmar = async (v) => {
   await updateDoc(doc(db, "voluntarios", S.me.id), { ...dados, dadosConfirmados: true, uid: S.user.uid });
   await salvarAniversario(S.me.id, dados.nome, dados.nascimento);
   Object.assign(S.me, dados, { dadosConfirmados: true });
+  sincronizarDiretorio().catch((e) => console.error(e));
   location.hash = "#inicio"; rota();
 };
 
@@ -557,6 +565,7 @@ async function telaInicio() {
     proximosEventos(2),
     materiaisDoMes(mesAtual()),
     meusCheckinsHoje(),
+    atualizarCandidaturas(),
   ]);
   const souEu = anivSnap.docs.some((d) => d.id === S.me.id);
   const aniv = anivSnap.docs.filter((d) => d.id !== S.me.id).map((d) => d.data().nome).filter(Boolean);
@@ -570,6 +579,7 @@ async function telaInicio() {
       <div class="stack" style="gap:2px"><div class="row" style="gap:8px"><img src="logo.png" alt="CN Kids" class="logo-small"><span class="small muted" style="font-weight:800;letter-spacing:.06em">VOLUNTÁRIOS</span></div>
       <h1>Olá, ${esc(primeiroNome(S.me.nome))}!</h1></div>
     </div>
+    ${cardCandidaturas()}
     ${minhaMsg ? cardBanner(minhaMsg, true) : ""}
     ${aniv.length ? `<div class="card rosa"><h2 style="color:#fff">Aniversariantes de hoje</h2><p>${esc(aniv.join(", "))}</p>
       <a class="btn branco" style="align-self:flex-start" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">Enviar parabéns no WhatsApp</a></div>` : ""}
@@ -583,7 +593,7 @@ async function telaInicio() {
       <div class="row between"><h2>Sua trilha de onboarding</h2><b style="color:var(--verde-texto)">${feitas} de ${TRILHA().length}</b></div>
       <div class="progress"><div style="width:${Math.round((feitas / Math.max(1, TRILHA().length)) * 100)}%"></div></div>
       <p class="small">${prox ? "Próxima etapa: " + esc(prox.titulo) : "Trilha concluída!"}</p></a>
-    <a class="card" href="#coordenacoes" style="color:var(--texto)"><h2>Nossas coordenações</h2><p class="small muted">Conheça quem cuida de cada área do CN Kids.</p></a>
+    <a class="card" href="#coordenacoes" style="color:var(--texto)"><h2>Nossas coordenações</h2><p class="small muted">Veja quem serve em cada equipe e candidate-se.</p></a>
   </div>${nav("inicio")}`);
 }
 function dataBox(iso) { const d = new Date(iso); return `<div class="date"><b>${pad(d.getDate())}</b><span>${MESES[d.getMonth()]}</span></div>`; }
@@ -820,48 +830,375 @@ acoes.ocultarOracao = async (d) => {
 };
 acoes.apagarOracao = async (d) => { if (!confirm("Apagar este pedido de oração?")) return; await deleteDoc(doc(db, "oracoes", d.id)); toast("Pedido apagado."); rota(); };
 
-// ---------- apresentação das coordenações ----------
-async function telaCoordenacoes() {
+// ---------- diretório: o que os outros voluntários podem ver (nome, foto e, com permissão, WhatsApp) ----------
+// O cadastro completo continua visível só para a própria pessoa e a coordenação.
+const erroUsuario = (msg) => Object.assign(new Error(msg), { userMsg: msg });
+const cacheDir = new Map(); // e-mail -> { nome, foto, whatsapp } já lido nesta sessão
+async function lerDiretorio(emails) {
+  await Promise.all([...new Set(emails)].filter((e) => !cacheDir.has(e)).map(async (e) => {
+    try { const d = await getDoc(doc(db, "diretorio", e)); cacheDir.set(e, d.exists() ? d.data() : {}); }
+    catch (x) { console.error(x); }
+  }));
+}
+async function coordenacoesQueCuida(email) {
+  const s = await getDocs(query(collection(db, "coordenacoes"), where("coordenadoresEmails", "array-contains", email)));
+  return s.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+// Mantém o próprio registro do diretório igual ao perfil. Quem coordena uma equipe sempre mostra o WhatsApp.
+async function sincronizarDiretorio(novaFoto) {
+  const ref = doc(db, "diretorio", S.me.id);
+  const [snap, cuida] = await Promise.all([getDoc(ref), isCoord() ? coordenacoesQueCuida(S.me.id) : []]);
+  S.souCoordenador = cuida.length > 0;
+  const atual = snap.exists() ? snap.data() : {};
+  const novo = {
+    nome: S.me.nome, foto: novaFoto ?? atual.foto ?? "",
+    whatsapp: S.me.mostrarWhatsapp || S.souCoordenador ? S.me.whatsapp || "" : "",
+  };
+  if (!snap.exists() || Object.keys(novo).some((k) => novo[k] !== atual[k])) await setDoc(ref, novo);
+  cacheDir.set(S.me.id, novo);
+}
+function avatar(email, nome, tam = 48) {
+  const foto = cacheDir.get(email)?.foto;
+  if (foto) return `<img class="avatar" src="${esc(foto)}" alt="" style="width:${tam}px;height:${tam}px">`;
+  const p = String(nome || "?").trim().split(/\s+/);
+  const ini = (p[0][0] || "?") + (p.length > 1 ? p[p.length - 1][0] : "");
+  return `<span class="avatar" aria-hidden="true" style="width:${tam}px;height:${tam}px;font-size:${Math.round(tam * 0.36)}px">${esc(ini.toUpperCase())}</span>`;
+}
+function linhaPessoa(email, nome, sub = "", extra = "") {
+  const d = cacheDir.get(email) || {};
+  const n = d.nome || nome;
+  return `<div class="person">${avatar(email, n)}<div class="info"><b style="white-space:normal">${esc(n)}</b>${sub ? `<span class="small muted">${sub}</span>` : ""}${extra}</div>
+    ${d.whatsapp && email !== S.me.id ? `<a class="btn small sec" href="https://wa.me/55${esc(soDigitos(d.whatsapp))}" target="_blank" rel="noopener" aria-label="Chamar ${esc(n)} no WhatsApp">WhatsApp</a>` : ""}</div>`;
+}
+// Recorta a foto num quadrado central pequeno, para caber no banco gratuito.
+async function fotoPerfil(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((ok, erro) => {
+      const i = new Image(); i.onload = () => ok(i); i.src = url;
+      i.onerror = () => erro(erroUsuario("Não conseguimos abrir essa foto. Tente outra, em JPG ou PNG."));
+    });
+    const L = 256, lado = Math.min(img.width, img.height);
+    const cv = document.createElement("canvas"); cv.width = L; cv.height = L;
+    const c = cv.getContext("2d"); c.imageSmoothingQuality = "high"; c.fillStyle = "#fff"; c.fillRect(0, 0, L, L);
+    c.drawImage(img, (img.width - lado) / 2, (img.height - lado) / 2, lado, lado, 0, 0, L, L);
+    let q = 0.85, out = cv.toDataURL("image/jpeg", q);
+    while (out.length > 40000 && q > 0.35) { q -= 0.1; out = cv.toDataURL("image/jpeg", q); }
+    return out;
+  } finally { URL.revokeObjectURL(url); }
+}
+document.addEventListener("change", async (ev) => {
+  if (ev.target.id !== "fotoPerfil" || !ev.target.files[0]) return;
+  try {
+    toast("Preparando a foto…");
+    await sincronizarDiretorio(await fotoPerfil(ev.target.files[0]));
+    toast("Foto salva.");
+    const box = document.getElementById("boxFoto"); if (box) box.outerHTML = blocoFoto();
+  } catch (e) { toast(erroMsg(e)); }
+});
+acoes.removerFoto = async () => {
+  if (!confirm("Remover sua foto?")) return;
+  await sincronizarDiretorio(""); document.getElementById("boxFoto").outerHTML = blocoFoto(); toast("Foto removida.");
+};
+function blocoFoto() {
+  const tem = !!cacheDir.get(S.me.id)?.foto;
+  return `<div class="row" id="boxFoto" style="gap:16px">${avatar(S.me.id, S.me.nome, 88)}
+    <div class="stack" style="gap:4px;align-items:flex-start"><label class="btn small sec" for="fotoPerfil">${tem ? "Trocar foto" : "Escolher foto"}</label>
+      <input id="fotoPerfil" type="file" accept="image/jpeg,image/png,image/webp" class="so-leitor">
+      ${tem ? '<button type="button" class="linkbtn small" style="padding:4px 0" data-act="removerFoto">Remover foto</button>' : '<span class="small muted">Aparece nas equipes em que você serve.</span>'}</div></div>`;
+}
+
+// ---------- coordenações e equipes ----------
+// coordenacoes/{id}: apresentação + coordenadores [{email, nome, desde}] (só o super administrador vincula).
+// coordenacoes/{id}/equipe/{e-mail}: status pendente | ativo | recusado | cancelado | saiu,
+//   "desde"/"ate" (AAAA-MM-DD) e "historico" com as passagens anteriores (base dos relatórios).
+const cuidaDe = (c) => isAdmin() || (isCoord() && (c.coordenadoresEmails || []).includes(S.me.id));
+const refVinculo = (cid, email) => doc(db, "coordenacoes", cid, "equipe", email);
+const porNome = (a, b) => String(a.nome).localeCompare(String(b.nome), "pt-BR");
+async function listarCoordenacoes() {
   const snap = await getDocs(collection(db, "coordenacoes"));
-  const lista = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.ordem ?? 99) - (b.ordem ?? 99) || String(a.nome).localeCompare(String(b.nome), "pt-BR"));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.ordem ?? 99) - (b.ordem ?? 99) || porNome(a, b));
+}
+async function meuVinculo(cid) { const d = await getDoc(refVinculo(cid, S.me.id)); return d.exists() ? d.data() : null; }
+async function voluntariosAtivos() {
+  const s = await getDocs(query(collection(db, "voluntarios"), where("status", "==", "ativo")));
+  return s.docs.map((d) => ({ id: d.id, ...d.data() })).sort(porNome);
+}
+// Lista com busca e caixas de seleção. "marcados" são os e-mails já escolhidos.
+function seletorPessoas(pessoas, nome, marcados = []) {
+  return `<div class="stack" data-seletor>
+    <input type="search" data-filtro placeholder="Buscar pelo nome" aria-label="Buscar pelo nome">
+    <div class="lista-sel">${pessoas.map((p) => `<label class="row" data-n="${esc(semAcento(p.nome))}"><input type="checkbox" name="${nome}" value="${esc(p.id)}" ${marcados.includes(p.id) ? "checked" : ""}> <span>${esc(p.nome)}</span></label>`).join("") || '<p class="small muted">Ninguém para mostrar.</p>'}</div></div>`;
+}
+const semAcento = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+document.addEventListener("input", (ev) => {
+  if (!ev.target.matches?.("[data-filtro]")) return;
+  const q = semAcento(ev.target.value.trim());
+  ev.target.closest("[data-seletor]").querySelectorAll("[data-n]").forEach((l) => { l.style.display = l.dataset.n.includes(q) ? "" : "none"; });
+});
+
+function blocoMinhaSituacao(c, v) {
+  if ((c.coordenadoresEmails || []).includes(S.me.id)) return '<span class="pill azul">Você coordena esta equipe</span>';
+  if (v?.status === "ativo") return `<span class="pill verde">Você serve aqui${v.desde ? " desde " + esc(fmtData(v.desde)) : ""}</span>`;
+  if (v?.status === "pendente") return `<div class="row between"><span class="pill">Candidatura enviada</span><button class="linkbtn small" data-act="cancelarCandidatura" data-id="${esc(c.id)}">Cancelar</button></div>${botoesAvisar(c)}`;
+  return `${v?.status === "recusado" ? '<p class="small muted">Sua candidatura não foi aceita desta vez. Converse com a coordenação da equipe.</p>' : ""}
+    <button class="btn small" data-act="candidatar" data-id="${esc(c.id)}">Quero servir aqui</button>`;
+}
+acoes.candidatar = async (d) => {
+  await setDoc(refVinculo(d.id, S.me.id), { nome: S.me.nome, status: "pendente", pedidoEm: serverTimestamp() }, { merge: true });
+  toast("Candidatura enviada! A coordenação da equipe vai avaliar.");
+  // abre a página da equipe, onde o botão para avisar no WhatsApp fica logo no topo
+  const destino = "#equipe/" + encodeURIComponent(d.id);
+  if (location.hash === destino) rota(); else location.hash = destino;
+};
+acoes.cancelarCandidatura = async (d) => {
+  if (!confirm("Cancelar sua candidatura?")) return;
+  await updateDoc(refVinculo(d.id, S.me.id), { status: "cancelado" }); toast("Candidatura cancelada."); rota();
+};
+
+async function telaCoordenacoes() {
+  const lista = await listarCoordenacoes();
+  const ativo = S.me.status === "ativo";
   const ed = S.editCoord; // id em edição, "novo" ou undefined
+  const [vinculos, pessoas] = await Promise.all([
+    ativo ? Promise.all(lista.map((c) => meuVinculo(c.id))) : [],
+    ed && isAdmin() ? voluntariosAtivos() : null,
+    ativo ? lerDiretorio(lista.flatMap((c) => c.coordenadoresEmails || [])) : null,
+  ]);
   const form = (c = {}) => `<form data-form="coordenacao" data-id="${esc(c.id || "")}" class="stack card azul">
     <div class="field"><label for="cn">Nome da coordenação</label><input id="cn" name="nome" required maxlength="80" value="${esc(c.nome)}" placeholder="Ex.: Berçário"></div>
-    <div class="field"><label for="cl">Quem lidera</label><input id="cl" name="lider" maxlength="120" value="${esc(c.lider)}"></div>
+    ${pessoas ? `<fieldset class="field" style="border:none;padding:0;margin:0"><legend style="font-size:14px;font-weight:700;margin-bottom:6px">Quem coordena (pode ser mais de uma pessoa)</legend>${seletorPessoas(
+      [...pessoas].sort((a, b) => (c.coordenadoresEmails || []).includes(b.id) - (c.coordenadoresEmails || []).includes(a.id)), "coordenadores", c.coordenadoresEmails)}</fieldset>` : ""}
+    ${(c.coordenadores || []).length && !pessoas ? "" : `<div class="field"><label for="cl">${pessoas ? "Ou escreva o nome, se a pessoa ainda não está no app" : "Quem lidera"}</label><input id="cl" name="lider" maxlength="120" value="${esc(c.lider)}"></div>`}
     <div class="field"><label for="cd2">Sobre a coordenação</label><textarea id="cd2" name="descricao" maxlength="1000">${esc(c.descricao)}</textarea></div>
-    <div class="grid2"><div class="field"><label for="cw">WhatsApp para contato</label><input id="cw" name="whatsapp" type="tel" inputmode="numeric" data-mask="tel" value="${esc(c.whatsapp)}" placeholder="(11) 98888-7777"></div>
+    <div class="grid2"><div class="field"><label for="cw">WhatsApp da equipe (opcional)</label><input id="cw" name="whatsapp" type="tel" inputmode="numeric" data-mask="tel" value="${esc(c.whatsapp)}" placeholder="(11) 98888-7777"></div>
     <div class="field"><label for="co">Ordem na lista</label><input id="co" name="ordem" type="number" min="1" max="99" value="${esc(c.ordem ?? lista.length + 1)}"></div></div>
-    <div class="field"><label for="cf">Link de uma foto (opcional)</label><input id="cf" name="foto" type="url" value="${esc(c.foto)}" placeholder="https://…"></div>
+    <div class="field"><label for="cf">Link de uma imagem de capa (opcional)</label><input id="cf" name="foto" type="url" value="${esc(c.foto)}" placeholder="https://…"></div>
     <p class="erro"></p>
-    <div class="row"><button class="btn small" type="submit">Salvar</button><button type="button" class="btn small sec" data-act="editCoord" data-id="">Cancelar</button>
-    ${c.id ? `<button type="button" class="btn small perigo" data-act="apagarCoord" data-id="${esc(c.id)}">Apagar</button>` : ""}</div>
+    <div class="row" style="flex-wrap:wrap"><button class="btn small" type="submit">Salvar</button><button type="button" class="btn small sec" data-act="editCoord" data-id="">Cancelar</button>
+    ${c.id && isAdmin() ? `<button type="button" class="btn small perigo" data-act="apagarCoord" data-id="${esc(c.id)}">Apagar</button>` : ""}</div>
   </form>`;
   show(`<div class="page">
-    <a href="#${S.me.status === "pendente" ? "trilha" : "inicio"}" class="small">← Voltar</a>
+    <a href="#${ativo ? "inicio" : "trilha"}" class="small">← Voltar</a>
     <h1>Nossas coordenações</h1>
-    <p class="muted">Conheça quem cuida de cada área do CN Kids.</p>
-    ${lista.map((c) => ed === c.id ? form(c) : `<div class="card">
+    <p class="muted">${ativo ? "Veja quem serve em cada equipe e candidate-se àquelas com que você se identifica." : "Conheça quem cuida de cada área do CN Kids."}</p>
+    ${lista.map((c, i) => ed === c.id ? form(c) : `<div class="card">
       ${c.foto ? `<img src="${esc(c.foto)}" alt="" style="width:100%;max-height:200px;object-fit:cover;border-radius:12px" referrerpolicy="no-referrer" onerror="this.remove()">` : ""}
       <h2>${esc(c.nome)}</h2>
-      ${c.lider ? `<p class="small"><b>Liderança:</b> ${esc(c.lider)}</p>` : ""}
+      ${blocoLideranca(c)}
       ${c.descricao ? `<p class="small" style="white-space:pre-line">${esc(c.descricao)}</p>` : ""}
+      ${ativo ? blocoMinhaSituacao(c, vinculos[i]) : ""}
       <div class="row" style="flex-wrap:wrap">
-        ${c.whatsapp ? `<a class="btn small sec" href="https://wa.me/55${esc(soDigitos(c.whatsapp))}" target="_blank" rel="noopener">Falar no WhatsApp</a>` : ""}
+        ${ativo ? `<a class="btn small sec" href="#equipe/${encodeURIComponent(c.id)}">${cuidaDe(c) ? "Gerenciar equipe" : "Ver equipe"}</a>` : ""}
+        ${botaoWhatsEquipe(c)}
         ${isCoord() ? `<button class="btn small sec" data-act="editCoord" data-id="${esc(c.id)}">Editar</button>` : ""}
       </div></div>`).join("")}
     ${!lista.length ? '<p class="muted">As coordenações ainda não foram cadastradas.</p>' : ""}
     ${isCoord() ? (ed === "novo" ? form() : '<button class="btn sec" data-act="editCoord" data-id="novo">+ Adicionar coordenação</button>') : ""}
-  </div>${S.me.status === "pendente" ? "" : nav("inicio")}`);
+  </div>${ativo ? nav("inicio") : ""}`);
+}
+// Coordenações antigas, ainda sem coordenador vinculado, continuam mostrando o nome escrito.
+function blocoLideranca(c) {
+  const l = c.coordenadores || [];
+  if (!l.length) return c.lider ? `<p class="small"><b>Liderança:</b> ${esc(c.lider)}</p>` : "";
+  return `<div>${l.map((p) => linhaPessoa(p.email, p.nome, "Coordenação")).join("")}</div>`;
+}
+function botaoWhatsEquipe(c) {
+  const n = soDigitos(c.whatsapp);
+  if (!n || (c.coordenadoresEmails || []).some((e) => soDigitos(cacheDir.get(e)?.whatsapp) === n)) return ""; // já aparece ao lado do coordenador
+  return `<a class="btn small sec" href="https://wa.me/55${esc(n)}" target="_blank" rel="noopener">WhatsApp da equipe</a>`;
 }
 acoes.editCoord = (d) => { S.editCoord = d.id || undefined; rota(); };
-acoes.apagarCoord = async (d) => { if (!confirm("Apagar esta coordenação da lista?")) return; await deleteDoc(doc(db, "coordenacoes", d.id)); S.editCoord = undefined; rota(); };
+acoes.apagarCoord = async (d) => {
+  if (!confirm("Apagar esta coordenação? A lista de quem serve nela e o histórico também serão apagados.")) return;
+  const eq = await getDocs(collection(db, "coordenacoes", d.id, "equipe"));
+  const c = await getDoc(doc(db, "coordenacoes", d.id));
+  for (const v of eq.docs) await deleteDoc(v.ref);
+  await deleteDoc(doc(db, "coordenacoes", d.id));
+  for (const e of c.data()?.coordenadoresEmails || []) await esconderWhatsapp(e);
+  S.editCoord = undefined; toast("Coordenação apagada."); rota();
+};
+// Quem deixa de coordenar volta a mostrar o WhatsApp só se tiver escolhido isso no perfil.
+async function esconderWhatsapp(email) {
+  if ((await coordenacoesQueCuida(email)).length) return;
+  const [v, dir] = await Promise.all([getDoc(doc(db, "voluntarios", email)), getDoc(doc(db, "diretorio", email))]);
+  if (dir.exists() && dir.data().whatsapp && !(v.data()?.status === "ativo" && v.data()?.mostrarWhatsapp)) await updateDoc(dir.ref, { whatsapp: "" });
+  cacheDir.delete(email);
+}
 forms.coordenacao = async (v, f) => {
   const foto = String(v.foto || "").trim();
-  if (foto && !/^https:\/\//i.test(foto)) throw Object.assign(new Error(), { userMsg: "O link da foto precisa começar com https://" });
-  const dados = { nome: v.nome.trim(), lider: (v.lider || "").trim(), descricao: (v.descricao || "").trim(), whatsapp: mascaraTel(v.whatsapp), ordem: +v.ordem || 99, foto };
-  if (f.dataset.id) await setDoc(doc(db, "coordenacoes", f.dataset.id), dados); else await addDoc(collection(db, "coordenacoes"), dados);
+  if (foto && !/^https:\/\//i.test(foto)) throw erroUsuario("O link da imagem precisa começar com https://");
+  const dados = { nome: v.nome.trim(), descricao: (v.descricao || "").trim(), whatsapp: mascaraTel(v.whatsapp), ordem: +v.ordem || 99, foto };
+  if ("lider" in v) dados.lider = v.lider.trim();
+  const ref = f.dataset.id ? doc(db, "coordenacoes", f.dataset.id) : doc(collection(db, "coordenacoes"));
+  const b = writeBatch(db);
+  let removidos = [], novos = [];
+  if (isAdmin()) {
+    const emails = [].concat(v.coordenadores || []);
+    const antes = f.dataset.id ? (await getDoc(ref)).data()?.coordenadores || [] : [];
+    removidos = antes.filter((a) => !emails.includes(a.email)).map((a) => a.email);
+    const entram = emails.filter((e) => !antes.some((a) => a.email === e));
+    novos = await Promise.all(entram.map(async (e) => { const d = await getDoc(doc(db, "voluntarios", e)); return { ...d.data(), id: e }; }));
+    const promover = novos.filter((p) => p.perfil === "voluntario");
+    if (promover.length && !confirm(`${promover.map((p) => p.nome).join(", ")}: para cuidar da equipe, o perfil de acesso passa a ser Coordenador(a), que vê os dados dos voluntários e aprova cadastros. Confirmar?`)) return;
+    promover.forEach((p) => b.update(doc(db, "voluntarios", p.id), { perfil: "coordenador" }));
+    dados.coordenadores = [...antes.filter((a) => emails.includes(a.email)), ...novos.map((p) => ({ email: p.id, nome: p.nome, desde: hojeISO() }))];
+    dados.coordenadoresEmails = dados.coordenadores.map((c) => c.email);
+    for (const p of novos) {
+      // quem coordena também faz parte da equipe e mostra o WhatsApp
+      b.set(doc(db, "diretorio", p.id), { nome: p.nome, whatsapp: p.whatsapp || "" }, { merge: true });
+      const vin = f.dataset.id ? await getDoc(refVinculo(ref.id, p.id)) : null;
+      if (vin?.data()?.status !== "ativo") b.set(refVinculo(ref.id, p.id), entradaNaEquipe(p.nome, hojeISO()), { merge: true });
+    }
+  }
+  if (f.dataset.id) b.update(ref, dados); else b.set(ref, dados);
+  await b.commit();
+  novos.forEach((p) => cacheDir.delete(p.id));
+  for (const e of removidos) await esconderWhatsapp(e);
   S.editCoord = undefined; toast("Coordenação salva."); rota();
 };
+
+const entradaNaEquipe = (nome, desde) => ({ nome, status: "ativo", desde, ate: null, por: S.me.id, decididoEm: serverTimestamp() });
+const saidaDaEquipe = (v) => ({ status: "saiu", ate: hojeISO(), por: S.me.id, decididoEm: serverTimestamp(), historico: arrayUnion({ desde: v.desde || "", ate: hojeISO() }) });
+async function telaEquipe(cid) {
+  const cs = await getDoc(doc(db, "coordenacoes", cid));
+  if (!cs.exists()) { location.hash = "#coordenacoes"; return; }
+  const c = { id: cid, ...cs.data() };
+  const gere = cuidaDe(c);
+  const col = collection(db, "coordenacoes", cid, "equipe");
+  // Voluntários só podem consultar quem está ativo; candidaturas e saídas ficam com a coordenação da equipe.
+  const [snap, meu] = await Promise.all([getDocs(gere ? col : query(col, where("status", "==", "ativo"))), meuVinculo(cid)]);
+  const todos = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(porNome);
+  const lideres = c.coordenadores || [];
+  const ativos = todos.filter((v) => v.status === "ativo" && !lideres.some((l) => l.email === v.id));
+  const pend = todos.filter((v) => v.status === "pendente");
+  const adicionando = gere && S.addEquipe === cid;
+  const [candidatos] = await Promise.all([
+    adicionando ? voluntariosAtivos() : null,
+    lerDiretorio([...lideres.map((l) => l.email), ...ativos.map((v) => v.id), ...pend.map((v) => v.id)]),
+    Promise.all(pend.map(comCadastro)),
+  ]);
+  const jaTem = new Set([...ativos.map((v) => v.id), ...lideres.map((l) => l.email)]);
+  show(`<div class="page">
+    <a href="#coordenacoes" class="small">← Coordenações</a>
+    <h1>${esc(c.nome)}</h1>
+    ${blocoMinhaSituacao(c, meu)}
+    ${botaoWhatsEquipe(c)}
+    ${blocoLideranca(c) ? `<div class="card" style="gap:4px"><h2>Coordenação</h2>${lideres.length ? lideres.map((l) => linhaPessoa(l.email, l.nome)).join("") : `<p>${esc(c.lider)}</p>`}</div>` : ""}
+    ${gere && pend.length ? `<div class="card amarelo" style="gap:4px"><h2>Candidaturas</h2>${pend.map((v) => linhaCandidatura(c, v)).join("")}</div>` : ""}
+    <div class="card" style="gap:4px"><h2>Quem serve aqui (${ativos.length})</h2>
+      ${ativos.map((v) => linhaPessoa(v.id, v.nome, gere ? "" : v.desde ? "Desde " + esc(fmtData(v.desde)) : "", gere ? `
+        <span class="row small" style="flex-wrap:wrap;gap:4px 12px"><label style="font-weight:600" class="row">Desde <input type="date" data-desde="${esc(v.id)}" data-c="${esc(cid)}" value="${esc(v.desde)}" max="${hojeISO()}" style="width:auto;padding:4px 8px;font-size:14px"></label>
+        <button class="linkbtn small" style="color:var(--erro);padding:4px 0" data-act="removerDaEquipe" data-c="${esc(cid)}" data-id="${esc(v.id)}" data-nome="${esc(v.nome)}">Remover</button></span>` : "")).join("")
+        || `<p class="small muted">${gere ? "Ninguém ainda. Adicione quem já serve nesta equipe." : "Ninguém por aqui ainda."}</p>`}
+    </div>
+    ${gere ? (adicionando ? `<form class="card azul" data-form="addEquipe" data-id="${esc(cid)}"><h2>Adicionar pessoas</h2>
+        <p class="small muted">Marque quem já serve nesta equipe. Você pode escolher várias pessoas de uma vez.</p>
+        ${seletorPessoas(candidatos.filter((p) => !jaTem.has(p.id)), "pessoas")}
+        <div class="field"><label for="dsd">Serve desde</label><input id="dsd" name="desde" type="date" required max="${hojeISO()}" value="${hojeISO()}"></div>
+        <p class="erro"></p><div class="row"><button class="btn small" type="submit">Adicionar</button><button type="button" class="btn small sec" data-act="abrirAddEquipe" data-id="">Cancelar</button></div></form>`
+      : `<button class="btn sec" data-act="abrirAddEquipe" data-id="${esc(cid)}">+ Adicionar pessoas</button>`) : ""}
+  </div>${nav(gere && S.me.perfil !== "voluntario" ? "coord" : "inicio")}`);
+}
+async function comCadastro(v) {
+  try { const d = await getDoc(doc(db, "voluntarios", v.id)); if (d.exists()) v.cad = d.data(); } catch (e) { console.error(e); }
+}
+function linhaCandidatura(c, v) {
+  const p = v.cad || {};
+  return `<div class="person" style="flex-wrap:wrap">${avatar(v.id, v.nome)}<div class="info" style="flex:1 1 calc(100% - 60px)"><b style="white-space:normal">${esc(v.nome)}</b>
+      <span class="small muted">${esc(c.nome)}</span>
+      ${p.whatsapp ? `<a class="small" href="https://wa.me/55${esc(soDigitos(p.whatsapp))}" target="_blank" rel="noopener">${esc(p.whatsapp)}</a>` : ""}
+      ${v.cad ? `<details><summary class="small" style="cursor:pointer;font-weight:700;padding:4px 0">Ver dados</summary><div class="stack" style="gap:2px">${detalhesPessoa(p)}</div></details>` : ""}</div>
+    <div class="row" style="gap:4px"><button class="btn small" data-act="decidir" data-v="ativo" data-c="${esc(c.id)}" data-id="${esc(v.id)}">Aprovar</button>
+    <button class="btn small perigo" data-act="decidir" data-v="recusado" data-c="${esc(c.id)}" data-id="${esc(v.id)}">Recusar</button></div></div>`;
+}
+acoes.decidir = async (d) => {
+  if (d.v === "recusado" && !confirm("Recusar esta candidatura?")) return;
+  const ref = refVinculo(d.c, d.id);
+  await runTransaction(db, async (tx) => {
+    const v = await tx.get(ref);
+    if (v.data()?.status !== "pendente") throw erroUsuario("Essa candidatura já foi respondida ou cancelada.");
+    tx.update(ref, d.v === "ativo" ? entradaNaEquipe(v.data().nome, hojeISO()) : { status: "recusado", por: S.me.id, decididoEm: serverTimestamp() });
+  });
+  toast(d.v === "ativo" ? "Candidatura aprovada." : "Candidatura recusada."); await atualizarCandidaturas(); rota();
+};
+acoes.abrirAddEquipe = (d) => { S.addEquipe = d.id || null; rota(); };
+acoes.removerDaEquipe = async (d) => {
+  if (!confirm(`Remover ${d.nome} desta equipe? O período em que serviu fica guardado.`)) return;
+  const ref = refVinculo(d.c, d.id);
+  await runTransaction(db, async (tx) => { const v = await tx.get(ref); if (v.data()?.status === "ativo") tx.update(ref, saidaDaEquipe(v.data())); });
+  toast("Pessoa removida da equipe."); rota();
+};
+forms.addEquipe = async (v, f) => {
+  const emails = [].concat(v.pessoas || []);
+  if (!emails.length) throw erroUsuario("Marque pelo menos uma pessoa.");
+  const nomes = Object.fromEntries((await voluntariosAtivos()).map((p) => [p.id, p.nome]));
+  // Lotes pequenos: as regras do banco conferem o cadastro de cada pessoa, e há um limite por lote.
+  for (let i = 0; i < emails.length; i += 8) {
+    const b = writeBatch(db);
+    emails.slice(i, i + 8).filter((e) => nomes[e]).forEach((e) => b.set(refVinculo(f.dataset.id, e), entradaNaEquipe(nomes[e], v.desde), { merge: true }));
+    await b.commit();
+  }
+  S.addEquipe = null; toast(emails.length === 1 ? "Pessoa adicionada." : `${emails.length} pessoas adicionadas.`); await atualizarCandidaturas(); rota();
+};
+document.addEventListener("change", async (ev) => {
+  const el = ev.target;
+  if (!el.dataset?.desde || !el.value) return;
+  try { await updateDoc(refVinculo(el.dataset.c, el.dataset.desde), { desde: el.value }); toast("Data atualizada."); }
+  catch (e) { toast(erroMsg(e)); }
+});
+// Aviso de candidaturas: número na aba Coordenação e cartão no Início.
+const badgeCandidaturas = () => { const n = (S.candPend || []).length; return `<span class="badge" id="badgeCand" ${n ? "" : "hidden"} aria-label="${n} ${n === 1 ? "candidatura" : "candidaturas"} aguardando resposta">${n > 99 ? "99+" : n}</span>`; };
+async function candidaturasPendentes(coords) {
+  const lista = (await Promise.all(coords.map(async (c) => (await getDocs(query(collection(db, "coordenacoes", c.id, "equipe"), where("status", "==", "pendente")))).docs.map((d) => ({ c, v: { id: d.id, ...d.data() } }))))).flat();
+  S.candPend = lista.map((x) => x.c.nome);
+  const b = document.getElementById("badgeCand"); if (b) b.outerHTML = badgeCandidaturas();
+  return lista;
+}
+async function atualizarCandidaturas() {
+  if (!isCoord()) return;
+  try { await candidaturasPendentes((await listarCoordenacoes()).filter(cuidaDe)); } catch (e) { console.error(e); }
+}
+function cardCandidaturas() {
+  const n = (S.candPend || []).length;
+  if (!isCoord() || !n) return "";
+  return `<a class="card amarelo" href="#coord" style="color:var(--texto)"><h2>${n === 1 ? "1 candidatura aguardando" : `${n} candidaturas aguardando`}</h2>
+    <p class="small">${esc([...new Set(S.candPend)].join(", "))}. Toque para responder.</p></a>`;
+}
+// Depois de se candidatar, a pessoa pode avisar quem coordena com a mensagem já escrita.
+function botoesAvisar(c) {
+  const contatos = (c.coordenadores || []).map((l) => ({ nome: cacheDir.get(l.email)?.nome || l.nome, tel: soDigitos(cacheDir.get(l.email)?.whatsapp) })).filter((x) => x.tel);
+  if (!contatos.length && soDigitos(c.whatsapp)) contatos.push({ nome: "", tel: soDigitos(c.whatsapp) });
+  return contatos.map((x) => {
+    const txt = `Olá${x.nome ? ", " + primeiroNome(x.nome) : ""}! Aqui é ${S.me.nome}. Acabei de me candidatar pelo app para servir na equipe ${c.nome}. Você pode ver minha candidatura aqui: ${location.origin}${location.pathname}#coord`;
+    return `<a class="btn small" href="https://wa.me/55${esc(x.tel)}?text=${encodeURIComponent(txt)}" target="_blank" rel="noopener">Avisar ${x.nome ? esc(primeiroNome(x.nome)) : "a equipe"} no WhatsApp</a>`;
+  }).join("");
+}
+// Painel da coordenação: equipes de quem está logado e candidaturas esperando resposta.
+async function cardEquipes() {
+  const minhas = (await listarCoordenacoes()).filter(cuidaDe);
+  const pend = await candidaturasPendentes(minhas);
+  await Promise.all([lerDiretorio(pend.map((x) => x.v.id)), ...pend.map((x) => comCadastro(x.v))]);
+  return `<div class="card"><h2>Equipes</h2>
+    ${pend.length ? `<p class="small"><b>Candidaturas aguardando resposta: ${pend.length}</b></p>${pend.map((x) => linhaCandidatura(x.c, x.v)).join("")}` : minhas.length ? '<p class="small muted">Nenhuma candidatura aguardando resposta.</p>' : ""}
+    ${minhas.map((c) => `<a class="btn small sec" href="#equipe/${encodeURIComponent(c.id)}">${esc(c.nome)}</a>`).join("")
+      || `<p class="small muted">${isAdmin() ? 'Nenhuma coordenação cadastrada. <a href="#coordenacoes">Cadastrar</a>' : "Você ainda não está vinculado(a) a uma coordenação. Peça a um super administrador(a)."}</p>`}
+  </div>`;
+}
+// Ao desativar alguém ou tirar o perfil de coordenador, encerra os vínculos com as equipes.
+async function deixarDeCoordenar(email) {
+  for (const c of await coordenacoesQueCuida(email)) {
+    await updateDoc(doc(db, "coordenacoes", c.id), { coordenadores: c.coordenadores.filter((x) => x.email !== email), coordenadoresEmails: c.coordenadoresEmails.filter((e) => e !== email) });
+  }
+  await esconderWhatsapp(email);
+}
+async function sairDasEquipes(email) {
+  for (const c of await listarCoordenacoes()) {
+    const v = await getDoc(refVinculo(c.id, email));
+    if (v.data()?.status === "ativo") await updateDoc(v.ref, saidaDaEquipe(v.data()));
+    else if (v.data()?.status === "pendente") await updateDoc(v.ref, { status: "recusado", por: S.me.id, decididoEm: serverTimestamp() });
+  }
+}
 
 // ---------- material do mês e biblioteca ----------
 const NOMES_MES = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
@@ -1062,10 +1399,12 @@ acoes.etapa = async (d) => {
 };
 
 // ---------- perfil ----------
-function telaPerfil() {
+async function telaPerfil() {
+  try { await sincronizarDiretorio(); } catch (e) { console.error(e); }
   show(`<div class="page">
     <h1>Meu perfil</h1>
     <div class="row" style="flex-wrap:wrap"><a class="btn small sec" href="#trilha">Minha trilha de onboarding</a><a class="btn small sec" href="#biblioteca">Biblioteca</a><a class="btn small sec" href="#coordenacoes">Coordenações</a></div>
+    ${blocoFoto()}
     <span class="pill azul">${esc(PERFIS[S.me.perfil] || S.me.perfil)}</span>
     <p class="small muted">${esc(S.me.id)}</p>
     <form data-form="perfil" class="stack">${camposDados(S.me)}<p class="erro"></p><button class="btn" type="submit">Salvar</button></form>
@@ -1076,17 +1415,19 @@ forms.perfil = async (v) => {
   const dados = dadosDe(v);
   await updateDoc(doc(db, "voluntarios", S.me.id), dados);
   await salvarAniversario(S.me.id, dados.nome, dados.nascimento);
-  Object.assign(S.me, dados); toast("Dados salvos.");
+  Object.assign(S.me, dados);
+  await sincronizarDiretorio(); toast("Dados salvos.");
 };
 
 // ---------- coordenação ----------
 async function telaCoord() {
   const semana = proximosMmdd(7);
-  const [pendSnap, anivSnap, horSnap, devSnap] = await Promise.all([
+  const [pendSnap, anivSnap, horSnap, devSnap, equipesHtml] = await Promise.all([
     getDocs(query(collection(db, "voluntarios"), where("status", "==", "pendente"))),
     getDocs(query(collection(db, "aniversarios"), where("mmdd", "in", semana))),
     getDocs(query(collection(db, "horarios"), where("quando", ">=", hojeISO()), orderBy("quando"))),
     getDoc(doc(db, "conteudo", "devocional")),
+    cardEquipes(),
   ]);
   const pend = pendSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
   const aniv = anivSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => semana.indexOf(a.mmdd) - semana.indexOf(b.mmdd));
@@ -1112,6 +1453,8 @@ async function telaCoord() {
         <button class="btn small perigo" data-act="recusar" data-id="${esc(p.id)}">Recusar</button></div></div>`).join("")
         : '<p class="small muted">Ninguém aguardando.</p>'}
     </div>
+
+    ${equipesHtml}
 
     <div class="card"><h2>Aniversariantes da semana</h2>
       ${aniv.length ? aniv.map((a) => {
@@ -1195,13 +1538,21 @@ async function telaPessoas() {
     </div>
   </div>${nav("coord")}`);
   document.querySelectorAll("[data-perfil]").forEach((sel) => sel.addEventListener("change", async () => {
-    try { await updateDoc(doc(db, "voluntarios", sel.dataset.perfil), { perfil: sel.value }); toast("Perfil atualizado."); }
+    try {
+      const email = sel.dataset.perfil;
+      const cuida = sel.value === "voluntario" ? await coordenacoesQueCuida(email) : [];
+      if (cuida.length && !confirm(`Esta pessoa coordena: ${cuida.map((c) => c.nome).join(", ")}. Ela deixa de ser coordenadora dessas equipes. Confirmar?`)) return rota();
+      if (cuida.length) await deixarDeCoordenar(email);
+      await updateDoc(doc(db, "voluntarios", email), { perfil: sel.value }); toast("Perfil atualizado.");
+    }
     catch (e) { toast(erroMsg(e)); rota(); }
   }));
 }
 acoes.status = async (d) => {
-  if (d.s === "inativo" && !confirm("Desativar o acesso desta pessoa?")) return;
-  await updateDoc(doc(db, "voluntarios", d.id), { status: d.s }); rota();
+  if (d.s === "inativo" && !confirm("Desativar o acesso desta pessoa? Ela também sai das equipes em que serve.")) return;
+  await updateDoc(doc(db, "voluntarios", d.id), { status: d.s });
+  if (d.s === "inativo") { await sairDasEquipes(d.id); await deixarDeCoordenar(d.id); }
+  rota();
 };
 
 // ---------- aniversário: personalizar para uma pessoa (coordenação) ----------
